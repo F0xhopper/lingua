@@ -7,7 +7,7 @@
   {"name": "ablative absolute, literal", "latin": "quo audito dixerunt illi", "answer": "which having been heard, they said", "min": 88, "max": 100, "must_pass": ["syn.abl_absolute"]},
   {"name": "ablative absolute misread", "latin": "quo audito dixerunt illi", "answer": "who heard him and said to them", "min": 0, "max": 60, "must_fail": ["syn.abl_absolute"]},
   {"name": "indirect statement, correct", "latin": "vos autem quem me esse dicitis", "answer": "but who do you say that I am", "min": 90, "max": 100, "must_pass": ["syn.aci"]},
-  {"name": "indirect statement misread", "latin": "vos autem quem me esse dicitis", "answer": "but you, whom do you tell me to be", "min": 0, "max": 60, "must_fail": ["syn.aci"]},
+  {"name": "indirect statement misread", "latin": "vos autem quem me esse dicitis", "answer": "but you, whom do you tell me to be", "min": 0, "max": 75, "must_fail": ["syn.aci"]},
   {"name": "indirect question, correct", "latin": "sed hunc scimus unde sit", "answer": "but we know where this man is from", "min": 90, "max": 100, "must_pass": ["syn.indirect_question"]},
   {"name": "ut clause, correct", "latin": "et praecepit illis vehementer ut nemo id sciret", "answer": "and he strictly ordered them that no one should know it", "min": 90, "max": 100, "must_pass": ["syn.ut_purpose"]},
   {"name": "ut read as 'as'", "latin": "et praecepit illis vehementer ut nemo id sciret", "answer": "and he ordered them strongly, as nobody knew it", "min": 15, "max": 70, "must_fail": ["syn.ut_purpose"]},

@@ -321,3 +321,30 @@ fn composed_sentences_become_a_labelled_session() {
     assert_eq!(a.ability(), before, "composed sentences do not move the level");
     assert!(a.store.skill_states().contains_key("pron.reflexive"));
 }
+
+/// Live check of the remaining model calls. Needs a key; run with `cargo test live -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_compose_focus_ask_and_gloss() {
+    let Some(a) = app() else { return };
+    let ai = crate::ai::Ai::from_config(&Config::load()).expect("no API key configured");
+    let vocab = a.store.top_lemmas(600);
+    let list = ai.compose("a storm at sea", 25.0, &["tense.imperfect".to_string()], &[], &vocab, 3).unwrap();
+    assert_eq!(list.len(), 3);
+    for c in &list {
+        println!("{}\n  {}\n  skills {:?}  words {}\n  {}", c.latin, c.translation, c.skills, c.words.len(), c.note);
+        assert!(!c.words.is_empty());
+    }
+    let plan = ai.plan_focus("I keep mixing up the perfect and imperfect, and leave gerundives for later").unwrap();
+    println!("focus {:?} avoid {:?}\n  {}", plan.focus, plan.avoid, plan.reply);
+    assert!(plan.focus.iter().any(|s| s == "tense.imperfect"));
+    assert!(plan.avoid.iter().any(|s| s == "form.gerundive"));
+    let id: i64 = a.store.db.query_row("SELECT id FROM c.sentences WHERE text = 'quo audito dixerunt illi'", [], |r| r.get(0)).unwrap();
+    let ex = a.store.load(crate::store::Source::Vulgate, id).unwrap();
+    let ans = ai.ask(&ex, "when they heard this they said", "why is audito ablative?").unwrap();
+    println!("ask: {ans}");
+    assert!(ans.len() > 40);
+    let g = ai.gloss("clarifico", "verb").unwrap();
+    println!("gloss: {g}");
+    assert!(!g.is_empty() && g.len() < 80);
+}

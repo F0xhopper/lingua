@@ -14,11 +14,13 @@ pub struct Config {
     pub api_key: Option<String>,
     /// Sentences per session.
     pub session_length: usize,
+    /// Sentences per reading passage.
+    pub passage_length: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { model: "claude-opus-5-5".into(), effort: "medium".into(), api_key: None, session_length: 10 }
+        Config { model: "claude-opus-5-5".into(), effort: "medium".into(), api_key: None, session_length: 10, passage_length: 6 }
     }
 }
 
@@ -34,6 +36,7 @@ impl Config {
         if cfg.session_length == 0 {
             cfg.session_length = 10;
         }
+        cfg.passage_length = cfg.passage_length.clamp(3, 12);
         cfg
     }
 }

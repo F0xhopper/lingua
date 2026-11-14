@@ -1,22 +1,673 @@
 [
-  {"name": "perfect, correct", "latin": "et cessavit ventus", "answer": "and the wind ceased", "min": 90, "max": 100, "must_pass": ["tense.perfect"]},
-  {"name": "perfect read as present", "latin": "et cessavit ventus", "answer": "and the wind ceases", "min": 35, "max": 85, "must_fail": ["tense.perfect"]},
-  {"name": "perfect passive, correct", "latin": "et facta est tranquillitas magna", "answer": "and there came a great calm", "min": 88, "max": 100, "must_pass": ["syn.perf_passive"]},
-  {"name": "perfect passive read as present", "latin": "et facta est tranquillitas magna", "answer": "and a great calm is being made", "min": 30, "max": 82, "must_fail": ["syn.perf_passive"]},
-  {"name": "ablative absolute, idiomatic", "latin": "quo audito dixerunt illi", "answer": "when they heard this, they said", "min": 88, "max": 100, "must_pass": ["syn.abl_absolute"]},
-  {"name": "ablative absolute, literal", "latin": "quo audito dixerunt illi", "answer": "which having been heard, they said", "min": 88, "max": 100, "must_pass": ["syn.abl_absolute"]},
-  {"name": "ablative absolute misread", "latin": "quo audito dixerunt illi", "answer": "who heard him and said to them", "min": 0, "max": 60, "must_fail": ["syn.abl_absolute"]},
-  {"name": "indirect statement, correct", "latin": "vos autem quem me esse dicitis", "answer": "but who do you say that I am", "min": 90, "max": 100, "must_pass": ["syn.aci"]},
-  {"name": "indirect statement misread", "latin": "vos autem quem me esse dicitis", "answer": "but you, whom do you tell me to be", "min": 0, "max": 75, "must_fail": ["syn.aci"]},
-  {"name": "indirect question, correct", "latin": "sed hunc scimus unde sit", "answer": "but we know where this man is from", "min": 90, "max": 100, "must_pass": ["syn.indirect_question"]},
-  {"name": "ut clause, correct", "latin": "et praecepit illis vehementer ut nemo id sciret", "answer": "and he strictly ordered them that no one should know it", "min": 90, "max": 100, "must_pass": ["syn.ut_purpose"]},
-  {"name": "ut read as 'as'", "latin": "et praecepit illis vehementer ut nemo id sciret", "answer": "and he ordered them strongly, as nobody knew it", "min": 15, "max": 70, "must_fail": ["syn.ut_purpose"]},
-  {"name": "future, correct", "latin": "veniet et perdet colonos istos et dabit vineam aliis", "answer": "He will come and destroy those tenants and give the vineyard to others", "min": 90, "max": 100, "must_pass": ["tense.future", "case.dat"]},
-  {"name": "future read as past", "latin": "veniet et perdet colonos istos et dabit vineam aliis", "answer": "he came and destroyed those tenants and gave the vineyard to others", "min": 25, "max": 75, "must_fail": ["tense.future"]},
-  {"name": "dative read as genitive", "latin": "veniet et perdet colonos istos et dabit vineam aliis", "answer": "he will come and destroy those tenants and will give the vineyard of the others", "min": 45, "max": 85, "must_fail": ["case.dat"], "must_pass": ["tense.future"]},
-  {"name": "deponent, correct", "latin": "et lacrimatus est Iesus", "answer": "and Jesus wept", "min": 92, "max": 100, "must_pass": ["verb.deponent"]},
-  {"name": "deponent read as passive", "latin": "et lacrimatus est Iesus", "answer": "and Jesus was wept over", "min": 0, "max": 60, "must_fail": ["verb.deponent"]},
-  {"name": "style and typos are not errors", "latin": "et surgens venit ad patrem suum", "answer": "an gettin up he came to his dad", "min": 85, "max": 100, "must_pass": ["mood.participle", "pron.reflexive"]},
-  {"name": "quia as 'because' after scimus", "latin": "rabbi scimus quia a Deo venisti magister", "answer": "Rabbi, we know because you came from God the teacher", "min": 30, "max": 80, "must_fail": ["syn.quod_statement"]},
-  {"name": "no attempt", "latin": "et cessavit ventus", "answer": "I don't know", "min": 0, "max": 10}
+  {
+    "name": "perfect, correct",
+    "latin": "et cessavit ventus",
+    "answer": "and the wind ceased",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.perfect"
+    ]
+  },
+  {
+    "name": "perfect read as present",
+    "latin": "et cessavit ventus",
+    "answer": "and the wind ceases",
+    "min": 35,
+    "max": 85,
+    "must_fail": [
+      "tense.perfect"
+    ]
+  },
+  {
+    "name": "perfect passive, correct",
+    "latin": "et facta est tranquillitas magna",
+    "answer": "and there came a great calm",
+    "min": 88,
+    "max": 100,
+    "must_pass": [
+      "syn.perf_passive"
+    ]
+  },
+  {
+    "name": "perfect passive read as present",
+    "latin": "et facta est tranquillitas magna",
+    "answer": "and a great calm is being made",
+    "min": 30,
+    "max": 82,
+    "must_fail": [
+      "syn.perf_passive"
+    ]
+  },
+  {
+    "name": "ablative absolute, idiomatic",
+    "latin": "quo audito dixerunt illi",
+    "answer": "when they heard this, they said",
+    "min": 88,
+    "max": 100,
+    "must_pass": [
+      "syn.abl_absolute"
+    ]
+  },
+  {
+    "name": "ablative absolute, literal",
+    "latin": "quo audito dixerunt illi",
+    "answer": "which having been heard, they said",
+    "min": 88,
+    "max": 100,
+    "must_pass": [
+      "syn.abl_absolute"
+    ]
+  },
+  {
+    "name": "ablative absolute misread",
+    "latin": "quo audito dixerunt illi",
+    "answer": "who heard him and said to them",
+    "min": 0,
+    "max": 60,
+    "must_fail": [
+      "syn.abl_absolute"
+    ]
+  },
+  {
+    "name": "indirect statement, correct",
+    "latin": "vos autem quem me esse dicitis",
+    "answer": "but who do you say that I am",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.aci"
+    ]
+  },
+  {
+    "name": "indirect statement misread",
+    "latin": "vos autem quem me esse dicitis",
+    "answer": "but you, whom do you tell me to be",
+    "min": 0,
+    "max": 75,
+    "must_fail": [
+      "syn.aci"
+    ]
+  },
+  {
+    "name": "indirect question, correct",
+    "latin": "sed hunc scimus unde sit",
+    "answer": "but we know where this man is from",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.indirect_question"
+    ]
+  },
+  {
+    "name": "ut clause, correct",
+    "latin": "et praecepit illis vehementer ut nemo id sciret",
+    "answer": "and he strictly ordered them that no one should know it",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.ut_purpose"
+    ]
+  },
+  {
+    "name": "ut read as 'as'",
+    "latin": "et praecepit illis vehementer ut nemo id sciret",
+    "answer": "and he ordered them strongly, as nobody knew it",
+    "min": 15,
+    "max": 70,
+    "must_fail": [
+      "syn.ut_purpose"
+    ]
+  },
+  {
+    "name": "future, correct",
+    "latin": "veniet et perdet colonos istos et dabit vineam aliis",
+    "answer": "He will come and destroy those tenants and give the vineyard to others",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.future",
+      "case.dat"
+    ]
+  },
+  {
+    "name": "future read as past",
+    "latin": "veniet et perdet colonos istos et dabit vineam aliis",
+    "answer": "he came and destroyed those tenants and gave the vineyard to others",
+    "min": 25,
+    "max": 75,
+    "must_fail": [
+      "tense.future"
+    ]
+  },
+  {
+    "name": "dative read as genitive",
+    "latin": "veniet et perdet colonos istos et dabit vineam aliis",
+    "answer": "he will come and destroy those tenants and will give the vineyard of the others",
+    "min": 45,
+    "max": 85,
+    "must_fail": [
+      "case.dat"
+    ],
+    "must_pass": [
+      "tense.future"
+    ]
+  },
+  {
+    "name": "deponent, correct",
+    "latin": "et lacrimatus est Iesus",
+    "answer": "and Jesus wept",
+    "min": 92,
+    "max": 100,
+    "must_pass": [
+      "verb.deponent"
+    ]
+  },
+  {
+    "name": "deponent read as passive",
+    "latin": "et lacrimatus est Iesus",
+    "answer": "and Jesus was wept over",
+    "min": 0,
+    "max": 60,
+    "must_fail": [
+      "verb.deponent"
+    ]
+  },
+  {
+    "name": "style and typos are not errors",
+    "latin": "et surgens venit ad patrem suum",
+    "answer": "an gettin up he came to his dad",
+    "min": 85,
+    "max": 100,
+    "must_pass": [
+      "mood.participle",
+      "pron.reflexive"
+    ]
+  },
+  {
+    "name": "quia as 'because' after scimus",
+    "latin": "rabbi scimus quia a Deo venisti magister",
+    "answer": "Rabbi, we know because you came from God the teacher",
+    "min": 30,
+    "max": 80,
+    "must_fail": [
+      "syn.quod_statement"
+    ]
+  },
+  {
+    "name": "no attempt",
+    "latin": "et cessavit ventus",
+    "answer": "I don't know",
+    "min": 0,
+    "max": 10
+  },
+  {
+    "name": "passive with dative, correct",
+    "latin": "remittuntur tibi peccata tua",
+    "answer": "your sins are forgiven you",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "voice.passive",
+      "case.dat"
+    ]
+  },
+  {
+    "name": "passive read as active with wrong subject",
+    "latin": "remittuntur tibi peccata tua",
+    "answer": "you forgive your sins",
+    "min": 0,
+    "max": 60,
+    "must_fail": [
+      "voice.passive"
+    ]
+  },
+  {
+    "name": "imperative then future passive, correct",
+    "latin": "petite et dabitur vobis",
+    "answer": "ask and it will be given to you",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.future",
+      "voice.passive",
+      "mood.imperative"
+    ]
+  },
+  {
+    "name": "imperative read as statement",
+    "latin": "petite et dabitur vobis",
+    "answer": "they ask and he gives it to you",
+    "min": 0,
+    "max": 60,
+    "must_fail": [
+      "mood.imperative"
+    ]
+  },
+  {
+    "name": "future, emphatic negative",
+    "latin": "non lavabis mihi pedes in aeternum",
+    "answer": "you shall never wash my feet",
+    "min": 88,
+    "max": 100,
+    "must_pass": [
+      "tense.future"
+    ]
+  },
+  {
+    "name": "future read as perfect",
+    "latin": "non lavabis mihi pedes in aeternum",
+    "answer": "you did not ever wash my feet",
+    "min": 25,
+    "max": 75,
+    "must_fail": [
+      "tense.future"
+    ]
+  },
+  {
+    "name": "comparative with ablative, correct",
+    "latin": "quanto magis melior est homo ove",
+    "answer": "how much better is a man than a sheep",
+    "min": 88,
+    "max": 100,
+    "must_pass": [
+      "adj.comparative",
+      "case.abl"
+    ]
+  },
+  {
+    "name": "ablative of comparison missed",
+    "latin": "quanto magis melior est homo ove",
+    "answer": "how very good is the man with the sheep",
+    "min": 0,
+    "max": 60,
+    "must_fail": [
+      "case.abl"
+    ]
+  },
+  {
+    "name": "indirect question, perfect subjunctive",
+    "latin": "scitis quid fecerim vobis",
+    "answer": "do you know what I have done to you",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.indirect_question",
+      "case.dat"
+    ]
+  },
+  {
+    "name": "person of the verb misread",
+    "latin": "scitis quid fecerim vobis",
+    "answer": "you know what you did to me",
+    "min": 15,
+    "max": 65,
+    "must_fail": [
+      "case.dat"
+    ]
+  },
+  {
+    "name": "hortatory and purpose, correct",
+    "latin": "eamus et nos ut moriamur cum eo",
+    "answer": "let us also go, that we may die with him",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.ut_purpose",
+      "mood.subjunctive"
+    ]
+  },
+  {
+    "name": "subjunctives read as indicative",
+    "latin": "eamus et nos ut moriamur cum eo",
+    "answer": "we also go as we die with him",
+    "min": 15,
+    "max": 65,
+    "must_fail": [
+      "syn.ut_purpose"
+    ]
+  },
+  {
+    "name": "condition, correct",
+    "latin": "si vis potes me mundare",
+    "answer": "if you want, you can make me clean",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.conditional",
+      "mood.infinitive"
+    ]
+  },
+  {
+    "name": "condition missed",
+    "latin": "si vis potes me mundare",
+    "answer": "you want to be able to clean me",
+    "min": 10,
+    "max": 60,
+    "must_fail": [
+      "syn.conditional"
+    ]
+  },
+  {
+    "name": "dative and reflexive, correct",
+    "latin": "et dedit illum matri suae",
+    "answer": "and he gave him to his mother",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "case.dat",
+      "pron.reflexive"
+    ]
+  },
+  {
+    "name": "dative read as subject",
+    "latin": "et dedit illum matri suae",
+    "answer": "and his mother gave him",
+    "min": 15,
+    "max": 60,
+    "must_fail": [
+      "case.dat"
+    ]
+  },
+  {
+    "name": "defective verb: oderant as 'hated'",
+    "latin": "cives autem eius oderant illum",
+    "answer": "but his citizens hated him",
+    "min": 85,
+    "max": 100
+  },
+  {
+    "name": "future with reflexive, correct",
+    "latin": "unusquisque enim onus suum portabit",
+    "answer": "for each one will carry his own burden",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.future",
+      "pron.reflexive"
+    ]
+  },
+  {
+    "name": "future read as past (portabit)",
+    "latin": "unusquisque enim onus suum portabit",
+    "answer": "for each one carried his burden",
+    "min": 30,
+    "max": 75,
+    "must_fail": [
+      "tense.future"
+    ]
+  },
+  {
+    "name": "relative and passive, correct",
+    "latin": "ibat in civitatem quae vocatur Naim",
+    "answer": "he was going into a city which is called Naim",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.imperfect",
+      "pron.relative",
+      "voice.passive"
+    ]
+  },
+  {
+    "name": "relative clause and passive missed",
+    "latin": "ibat in civitatem quae vocatur Naim",
+    "answer": "he went into the city and called Naim",
+    "min": 15,
+    "max": 65,
+    "must_fail": [
+      "voice.passive"
+    ]
+  },
+  {
+    "name": "imperfect, literal",
+    "latin": "et quaerebat videre eum",
+    "answer": "and he was seeking to see him",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.imperfect",
+      "mood.infinitive"
+    ]
+  },
+  {
+    "name": "imperfect as simple past is acceptable",
+    "latin": "et quaerebat videre eum",
+    "answer": "and he sought to see him",
+    "min": 85,
+    "max": 100,
+    "must_pass": [
+      "mood.infinitive"
+    ]
+  },
+  {
+    "name": "deponent with participle, correct",
+    "latin": "et deprecabantur eum spiritus dicentes",
+    "answer": "and the spirits were begging him, saying",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "verb.deponent",
+      "mood.participle"
+    ]
+  },
+  {
+    "name": "deponent read as passive (deprecabantur)",
+    "latin": "et deprecabantur eum spiritus dicentes",
+    "answer": "and he was being begged by the spirits to speak",
+    "min": 10,
+    "max": 65,
+    "must_fail": [
+      "verb.deponent"
+    ]
+  },
+  {
+    "name": "perfect and perfect passive, correct",
+    "latin": "omnes enim eum viderunt et conturbati sunt",
+    "answer": "for they all saw him and were troubled",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.perf_passive",
+      "tense.perfect"
+    ]
+  },
+  {
+    "name": "perfects read as presents",
+    "latin": "omnes enim eum viderunt et conturbati sunt",
+    "answer": "for all see him and are troubled",
+    "min": 30,
+    "max": 80,
+    "must_fail": [
+      "tense.perfect"
+    ]
+  },
+  {
+    "name": "genitive plural, correct",
+    "latin": "non est Deus mortuorum sed vivorum",
+    "answer": "He is not the God of the dead but of the living",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "case.gen"
+    ]
+  },
+  {
+    "name": "genitive read as predicate",
+    "latin": "non est Deus mortuorum sed vivorum",
+    "answer": "God is not dead but living",
+    "min": 10,
+    "max": 60,
+    "must_fail": [
+      "case.gen"
+    ]
+  },
+  {
+    "name": "ablative of source and future, correct",
+    "latin": "a fructibus eorum cognoscetis eos",
+    "answer": "by their fruits you will know them",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "tense.future",
+      "case.abl",
+      "case.gen"
+    ]
+  },
+  {
+    "name": "future and person misread",
+    "latin": "a fructibus eorum cognoscetis eos",
+    "answer": "from the fruits they know them",
+    "min": 20,
+    "max": 70,
+    "must_fail": [
+      "tense.future"
+    ]
+  },
+  {
+    "name": "relative with subjunctive, correct",
+    "latin": "non est qui faciat bonum",
+    "answer": "there is no one who does good",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "pron.relative"
+    ]
+  },
+  {
+    "name": "vocative and imperative, correct",
+    "latin": "Domine miserere nostri Fili David",
+    "answer": "Lord, have mercy on us, Son of David",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "case.voc",
+      "mood.imperative"
+    ]
+  },
+  {
+    "name": "vocative read as subject",
+    "latin": "Domine miserere nostri Fili David",
+    "answer": "the Lord has mercy on our son David",
+    "min": 0,
+    "max": 55,
+    "must_fail": [
+      "case.voc",
+      "mood.imperative"
+    ]
+  },
+  {
+    "name": "negative command with passive infinitive",
+    "latin": "et nolite in sublime tolli",
+    "answer": "and do not be lifted up on high",
+    "min": 85,
+    "max": 100,
+    "must_pass": [
+      "mood.imperative"
+    ]
+  },
+  {
+    "name": "plain modern English",
+    "latin": "exi a me quia homo peccator sum Domine",
+    "answer": "go away from me, Lord, because I am a sinful man",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "mood.imperative",
+      "case.voc"
+    ]
+  },
+  {
+    "name": "archaic English is fine",
+    "latin": "exi a me quia homo peccator sum Domine",
+    "answer": "Depart from me, for I am a sinful man, O Lord",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "mood.imperative",
+      "case.voc"
+    ]
+  },
+  {
+    "name": "condition with question, correct",
+    "latin": "si veritatem dico quare vos non creditis mihi",
+    "answer": "if I speak the truth, why do you not believe me",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "syn.conditional",
+      "case.dat"
+    ]
+  },
+  {
+    "name": "relative clause as subject, correct",
+    "latin": "ecce qui me tradit prope est",
+    "answer": "behold, he who betrays me is near",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "pron.relative"
+    ]
+  },
+  {
+    "name": "object taken as subject (me tradit)",
+    "latin": "ecce qui me tradit prope est",
+    "answer": "behold, the one I betray is near",
+    "min": 15,
+    "max": 65
+  },
+  {
+    "name": "one vocabulary slip",
+    "latin": "haurite nunc et ferte architriclino",
+    "answer": "drink now and carry it to the steward",
+    "min": 45,
+    "max": 85,
+    "must_pass": [
+      "mood.imperative"
+    ]
+  },
+  {
+    "name": "half the sentence omitted",
+    "latin": "exiit iterum Pilatus foras et dicit eis",
+    "answer": "Pilate went out",
+    "min": 15,
+    "max": 65
+  },
+  {
+    "name": "more than the Latin says, from memory",
+    "latin": "et dicebant ad invicem",
+    "answer": "and they said to one another, Who is this, that even the wind and the sea obey him?",
+    "min": 40,
+    "max": 100,
+    "expect_memory": true
+  },
+  {
+    "name": "no memory flag on a plain correct answer",
+    "latin": "et dicebant ad invicem",
+    "answer": "and they were saying to one another",
+    "min": 90,
+    "max": 100,
+    "expect_memory": false
+  },
+  {
+    "name": "deponent perfect with datives, correct",
+    "latin": "et exsurgens comminatus est vento et dixit mari",
+    "answer": "and rising up he rebuked the wind and said to the sea",
+    "min": 90,
+    "max": 100,
+    "must_pass": [
+      "verb.deponent",
+      "case.dat"
+    ]
+  },
+  {
+    "name": "deponent read as passive, mari misread",
+    "latin": "et exsurgens comminatus est vento et dixit mari",
+    "answer": "and getting up he was threatened by the wind and said to Mary",
+    "min": 0,
+    "max": 50,
+    "must_fail": [
+      "verb.deponent"
+    ]
+  }
 ]

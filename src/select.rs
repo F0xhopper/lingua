@@ -1,11 +1,11 @@
 //! Choosing what to practise next.
 
-use crate::learner::{self, Status};
+use crate::learner::{self, Contrast, Status};
 use crate::store::{Source, Store};
 use rand::seq::SliceRandom;
 use rand::Rng;
 use rusqlite::params;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const RECENT: &str = "s.id NOT IN (SELECT sentence_id FROM attempts WHERE source='v' ORDER BY id DESC LIMIT 300)";
 
@@ -13,6 +13,8 @@ struct Cand {
     id: i64,
     difficulty: f64,
     skills: Vec<String>,
+    /// Lemmas in the sentence the learner is not yet taken to know.
+    unknown: usize,
 }
 
 fn candidates(store: &Store, cond: &str, lo: f64, hi: f64, limit: i64) -> Vec<Cand> {
@@ -27,6 +29,7 @@ fn candidates(store: &Store, cond: &str, lo: f64, hi: f64, limit: i64) -> Vec<Ca
                 id: r.get(0)?,
                 difficulty: r.get(1)?,
                 skills: r.get::<_, Option<String>>(2)?.unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
+                unknown: 0,
             })
         }) {
             out.extend(rows.flatten());
@@ -35,7 +38,42 @@ fn candidates(store: &Store, cond: &str, lo: f64, hi: f64, limit: i64) -> Vec<Ca
     out
 }
 
-/// Adaptive choice: near the learner's level, weighted towards focus skills, weak skills and words due for review.
+/// Fill in how many unknown words each candidate contains.
+fn count_unknown(store: &Store, cands: &mut [Cand]) {
+    let known = store.known_lemmas();
+    let ids: Vec<i64> = cands.iter().map(|c| c.id).collect();
+    let lemmas: HashMap<i64, Vec<String>> = store.sentence_lemmas(&ids);
+    for c in cands.iter_mut() {
+        c.unknown = lemmas.get(&c.id).map(|ls| ls.iter().filter(|l| !known.contains(*l)).count()).unwrap_or(0);
+    }
+}
+
+/// How much a sentence is wanted, by its number of unknown words. One new word is ideal:
+/// enough to learn from, few enough that the rest of the sentence carries it.
+fn vocab_factor(unknown: usize) -> f64 {
+    match unknown {
+        0 => 1.0,
+        1 => 1.3,
+        2 => 0.7,
+        3 => 0.15,
+        _ => 0.03,
+    }
+}
+
+/// Number of unknown words in one sentence (for display).
+pub fn unknown_words(store: &Store, lemmas: &[String]) -> Vec<String> {
+    let known = store.known_lemmas();
+    let mut out: Vec<String> = Vec::new();
+    for l in lemmas {
+        if !known.contains(l) && !out.contains(l) {
+            out.push(l.clone());
+        }
+    }
+    out
+}
+
+/// Adaptive choice: near the learner's level, at most a word or two unknown, weighted towards
+/// focus skills, weak or rusty skills and words due for review.
 pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
     let ability = store.ability().unwrap_or(20.0);
     let scope = store.scope().sql();
@@ -58,6 +96,7 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
     if cands.is_empty() {
         return None;
     }
+    count_unknown(store, &mut cands);
 
     let focus = store.focus();
     let avoid = store.avoid();
@@ -82,19 +121,22 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
                 if focus.contains(s) {
                     w += 3.0;
                 }
-                let (ok, bad) = states.get(s).copied().unwrap_or((0.0, 0.0));
-                w += match learner::status(ok, bad) {
+                w += match learner::status_now(states.get(s)) {
                     Status::Weak => 1.5,
+                    Status::Rusty => 1.2,
                     Status::Shaky => 0.7,
                     Status::Untested => 0.3,
                     Status::Strong => 0.0,
                 };
             }
-            if due_sentences.contains(&c.id) {
+            let has_due = due_sentences.contains(&c.id);
+            if has_due {
                 w += 2.5;
             }
             let z = (c.difficulty - target) / 10.0;
             w *= (-0.5 * z * z).exp().max(0.05);
+            // A word due for review is by definition unknown, so it does not count against the sentence.
+            w *= vocab_factor(c.unknown.saturating_sub(has_due as usize));
             if c.skills.iter().any(|s| avoid.contains(s)) {
                 w *= 0.02;
             }
@@ -113,11 +155,24 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
 }
 
 /// Spread `n` picks across a difficulty-sorted list so a drill climbs from easy to hard.
-fn climb(mut cands: Vec<Cand>, ability: f64, n: usize) -> Vec<i64> {
+/// Sentences the learner can otherwise read (near their level, few unknown words) are preferred,
+/// so that the drilled feature is the only hard thing in the sentence.
+fn climb(store: &Store, mut cands: Vec<Cand>, n: usize) -> Vec<i64> {
+    let ability = store.ability().unwrap_or(20.0);
+    count_unknown(store, &mut cands);
     cands.sort_by(|a, b| a.difficulty.partial_cmp(&b.difficulty).unwrap());
-    // Prefer sentences the learner can otherwise read; fall back to everything.
-    let reachable: Vec<&Cand> = cands.iter().filter(|c| c.difficulty <= ability + 12.0).collect();
-    let pool: Vec<&Cand> = if reachable.len() >= n { reachable } else { cands.iter().collect() };
+    let tiers: [Box<dyn Fn(&Cand) -> bool>; 3] = [
+        Box::new(move |c: &Cand| c.difficulty <= ability + 12.0 && c.unknown <= 1),
+        Box::new(move |c: &Cand| c.difficulty <= ability + 20.0 && c.unknown <= 2),
+        Box::new(|_c: &Cand| true),
+    ];
+    let mut pool: Vec<&Cand> = Vec::new();
+    for tier in tiers.iter() {
+        pool = cands.iter().filter(|c| tier(c)).collect();
+        if pool.len() >= n {
+            break;
+        }
+    }
     if pool.len() <= n {
         return pool.iter().map(|c| c.id).collect();
     }
@@ -132,13 +187,35 @@ fn climb(mut cands: Vec<Cand>, ability: f64, n: usize) -> Vec<i64> {
         .collect()
 }
 
+fn safe_id(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect()
+}
+
 /// Sentences exercising one skill, easiest first.
 pub fn drill_skill(store: &Store, skill: &str, n: usize) -> Vec<i64> {
     let scope = store.scope().sql();
-    let safe: String = skill.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_').collect();
-    let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{safe}')");
-    let cands = candidates(store, &cond, 0.0, 100.0, 4000);
-    climb(cands, store.ability().unwrap_or(20.0), n)
+    let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{}')", safe_id(skill));
+    climb(store, candidates(store, &cond, 0.0, 100.0, 4000), n)
+}
+
+/// A mixed drill of two confusable skills: half the sentences have one and not the other,
+/// half the reverse, shuffled so each sentence has to be told apart.
+pub fn drill_contrast(store: &Store, c: &Contrast, n: usize) -> Vec<i64> {
+    let scope = store.scope().sql();
+    let side = |has: &str, lacks: &str, k: usize| {
+        let cond = format!(
+            "{scope} AND s.id IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{}')
+             AND s.id NOT IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{}')",
+            safe_id(has),
+            safe_id(lacks)
+        );
+        climb(store, candidates(store, &cond, 0.0, 100.0, 4000), k)
+    };
+    let half = n / 2;
+    let mut ids = side(c.a, c.b, n - half);
+    ids.extend(side(c.b, c.a, half));
+    ids.shuffle(&mut rand::thread_rng());
+    ids
 }
 
 /// Sentences containing one lemma, easiest first.
@@ -149,8 +226,7 @@ pub fn drill_lemma(store: &Store, lemma: &str, n: usize) -> Vec<i64> {
         return Vec::new();
     }
     let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM c.tokens WHERE lemma='{safe}' COLLATE NOCASE OR form='{safe}' COLLATE NOCASE)");
-    let cands = candidates(store, &cond, 0.0, 100.0, 4000);
-    climb(cands, store.ability().unwrap_or(20.0), n)
+    climb(store, candidates(store, &cond, 0.0, 100.0, 4000), n)
 }
 
 /// Consecutive sentences from one book, starting after the bookmark.

@@ -93,7 +93,7 @@ pub const SKILLS: &[Skill] = &[
     Skill { id: "form.supine", name: "Supine", group: "Verb forms", weight: 3.5, tagged: true,
         card: "The supine in -um follows verbs of motion to express purpose: venit salvatum, he came to save." },
     Skill { id: "voice.passive", name: "Passive voice", group: "Verb forms", weight: 1.5, tagged: true,
-        card: "Passive endings -r, -ris, -tur, -mur, -mini, -ntur: dicitur, it is said. The agent takes a/ab + ablative (a Deo, by God)." },
+        card: "Passive endings -r, -ris, -tur, -mur, -mini, -ntur: dicitur, it is said. In the perfect the passive is two words: dictum est, it was said. The agent takes a/ab + ablative (a Deo, by God)." },
     Skill { id: "verb.deponent", name: "Deponent verbs", group: "Verb forms", weight: 2.0, tagged: true,
         card: "Deponent verbs look passive but mean active: loquitur (he speaks), secutus est (he followed), mortuus est (he died)." },
     Skill { id: "syn.perf_passive", name: "Perfect passive (factus est)", group: "Verb forms", weight: 2.0, tagged: true,
@@ -104,8 +104,8 @@ pub const SKILLS: &[Skill] = &[
         card: "Superlatives end in -issimus (or -errimus, -illimus): altissimus, highest or most high." },
     Skill { id: "pron.relative", name: "Relative clauses (qui, quae, quod)", group: "Adjectives and pronouns", weight: 1.5, tagged: true,
         card: "The relative pronoun takes gender and number from the word it refers to, but its case from its job in its own clause: vir quem vidi, the man whom I saw." },
-    Skill { id: "pron.demonstrative", name: "Demonstratives (hic, ille, is)", group: "Adjectives and pronouns", weight: 0.5, tagged: true,
-        card: "Hic (this), ille (that), is (he/that), iste (that of yours), ipse (himself). Alone they are pronouns: illi dixerunt, they said." },
+    Skill { id: "pron.demonstrative", name: "Demonstratives (hic, ille, iste)", group: "Adjectives and pronouns", weight: 0.5, tagged: true,
+        card: "Hic (this), ille (that), iste (that of yours), idem (the same), and ipse when it points (ex ipsis, of those very ones). With a noun they point: in illa die, on that day. Alone they are pronouns: illi dixerunt, they said." },
     Skill { id: "pron.reflexive", name: "Reflexives (se, suus)", group: "Adjectives and pronouns", weight: 1.0, tagged: true,
         card: "Se and suus refer back to the subject of the clause: dixit discipulis suis, he said to his own disciples. Eius means 'his' of someone else." },
     Skill { id: "pron.interrogative", name: "Question words", group: "Adjectives and pronouns", weight: 1.0, tagged: true,
@@ -121,7 +121,7 @@ pub const SKILLS: &[Skill] = &[
     Skill { id: "syn.ut_noun", name: "ut + subjunctive after verbs of asking and commanding", group: "Constructions", weight: 3.0, tagged: true,
         card: "After verbs of asking, commanding or bringing about, ut + subjunctive is the thing asked: rogabat eum ut maneret, he asked him to stay." },
     Skill { id: "syn.ne_clause", name: "ne clauses", group: "Constructions", weight: 3.0, tagged: true,
-        card: "Ne + subjunctive is a negative purpose or command: 'lest, so that ... not, not to'. Praecepit eis ne cui dicerent, he ordered them not to tell anyone." },
+        card: "Ne + subjunctive is a negative purpose or request: 'lest, so that ... not, not to'. Praecepit eis ne cui dicerent, he ordered them not to tell anyone. On its own with a perfect subjunctive it forbids: ne timueritis, do not be afraid." },
     Skill { id: "syn.cum_clause", name: "cum + subjunctive", group: "Constructions", weight: 2.5, tagged: true,
         card: "Cum as a conjunction with the subjunctive means 'when, since, although': cum venisset, when he had come. Do not confuse it with the preposition cum + ablative, 'with'." },
     Skill { id: "syn.conditional", name: "Conditions (si, nisi)", group: "Constructions", weight: 2.0, tagged: true,
@@ -136,6 +136,11 @@ pub fn skill(id: &str) -> Option<&'static Skill> {
     SKILLS.iter().find(|s| s.id == id)
 }
 
+/// Name of a skill known at compile time; falls back to the id.
+pub fn skill_name_static(id: &'static str) -> &'static str {
+    skill(id).map(|s| s.name).unwrap_or(id)
+}
+
 pub fn skill_name(id: &str) -> &str {
     skill(id).map(|s| s.name).unwrap_or(id)
 }
@@ -146,20 +151,47 @@ fn children<'a>(toks: &'a [ParseTok], i: usize) -> impl Iterator<Item = &'a Pars
     toks.iter().filter(move |t| t.head == Some(i))
 }
 
+/// Verbs whose perfect is deponent in form though the present is not (ausus est, he dared).
+const SEMI_DEPONENT: &[&str] = &["audeo", "gaudeo", "soleo", "fido", "confido", "diffido"];
+
+/// Words that announce a result clause (ita ... ut).
+const CORRELATIVES: &[&str] = &["ita", "sic", "tam", "adeo", "tantus", "talis", "tot"];
+
 /// Verbs governed by a conjunction, looking through coordination ("cum esset ... et essent").
-fn governed_verbs<'a>(toks: &'a [ParseTok], i: usize) -> Vec<&'a ParseTok> {
+fn governed_verbs(toks: &[ParseTok], i: usize) -> Vec<usize> {
     let mut out = Vec::new();
     for (j, c) in toks.iter().enumerate() {
         if c.head != Some(i) {
             continue;
         }
         if c.is_verb() {
-            out.push(c);
+            out.push(j);
         } else if c.pos == "C-" {
-            out.extend(children(toks, j).filter(|g| g.is_verb()));
+            out.extend(toks.iter().enumerate().filter(|(_, g)| g.head == Some(j) && g.is_verb()).map(|(k, _)| k));
         }
     }
     out
+}
+
+/// The form of sum that makes a two-word verb with participle `i` (missus est, locutus erat).
+/// The treebank attaches it either as the participle's head or as a child.
+fn sum_with(toks: &[ParseTok], i: usize) -> Option<&ParseTok> {
+    toks[i].head.map(|h| &toks[h]).filter(|h| h.lemma == "sum").or_else(|| children(toks, i).find(|c| c.lemma == "sum" && c.is_verb()))
+}
+
+/// Subjunctive in one word (esset) or two (baptizatus esset).
+fn is_subjunctive(toks: &[ParseTok], i: usize) -> bool {
+    let t = &toks[i];
+    t.mood() == 's' || (t.mood() == 'p' && sum_with(toks, i).map(|a| a.mood() == 's').unwrap_or(false))
+}
+
+/// How a verb's clause attaches to the rest of the sentence. For a two-word verb whose
+/// auxiliary is the head, that is the auxiliary's relation.
+fn clause_relation(toks: &[ParseTok], i: usize) -> &str {
+    match toks[i].head.map(|h| &toks[h]) {
+        Some(h) if toks[i].mood() == 'p' && h.lemma == "sum" => &h.relation,
+        _ => &toks[i].relation,
+    }
 }
 
 /// Detect every tagged skill a sentence exercises. `toks` must include empty
@@ -197,13 +229,15 @@ pub fn detect(toks: &[ParseTok]) -> Vec<&'static str> {
             "Pk" | "Pt" => add("pron.reflexive"),
             "Pi" | "Du" => {
                 add("pron.interrogative");
-                // Indirect question: nearest verb above is a subjunctive complement.
+                // Indirect question: the nearest verb above is subjunctive and its clause is
+                // subordinate (a main-clause subjunctive is a direct, deliberative question).
                 let mut cur = t.head;
                 let mut hops = 0;
                 while let Some(h) = cur {
                     let ht = &toks[h];
                     if ht.is_verb() && !ht.empty {
-                        if ht.mood() == 's' && ht.relation == "comp" {
+                        let rel = clause_relation(toks, h);
+                        if is_subjunctive(toks, h) && rel != "pred" && rel != "parpred" && rel != "voc" {
                             add("syn.indirect_question");
                         }
                         break;
@@ -219,7 +253,13 @@ pub fn detect(toks: &[ParseTok]) -> Vec<&'static str> {
         }
         if t.is_verb() {
             let finite = matches!(t.mood(), 'i' | 's');
-            if finite {
+            // A form of sum that only helps make a two-word verb (scriptum erat) has no tense of
+            // its own to teach: the whole is a pluperfect, tagged below from the participle.
+            let helper = t.lemma == "sum" && {
+                let part = |p: &ParseTok| p.is_verb() && p.mood() == 'p' && p.tense() == 'r';
+                t.head.map(|h| part(&toks[h])).unwrap_or(false) || children(toks, i).any(|c| part(c) && c.relation == "xobj")
+            };
+            if finite && !helper {
                 match t.tense() {
                     'i' => add("tense.imperfect"),
                     'f' => add("tense.future"),
@@ -249,38 +289,58 @@ pub fn detect(toks: &[ParseTok]) -> Vec<&'static str> {
                 add("syn.abl_absolute");
             }
             // Accusative and infinitive: infinitive with an accusative subject.
-            if t.mood() == 'n' && children(toks, i).any(|c| c.relation == "sub" && c.case() == 'a') {
-                add("syn.aci");
+            if t.mood() == 'n' {
+                // The subject may sit under a coordinator (sacerdotes ... et omne concilium), and an
+                // indeclinable name (Hierusalem) shows no case.
+                let acc_subject = |c: &ParseTok| c.relation == "sub" && (c.case() == 'a' || (matches!(c.pos.as_str(), "Ne" | "F-") && c.case() == '-'));
+                let direct = children(toks, i).any(acc_subject);
+                let coordinated = toks.iter().enumerate().any(|(j, c)| c.head == Some(i) && c.pos == "C-" && children(toks, j).any(acc_subject));
+                if direct || coordinated {
+                    add("syn.aci");
+                }
             }
             // Participle + sum: the perfect passive (missus est) and the perfect of deponents
-            // (locutus est). The tense of sum sets the tense of the whole: est = perfect,
-            // erat = pluperfect, erit = future perfect.
-            if t.mood() == 'p' && t.tense() == 'r' && (t.voice() == 'p' || t.is_deponent()) {
-                let aux = t
-                    .head
-                    .map(|h| &toks[h])
-                    .filter(|h| h.lemma == "sum")
-                    .or_else(|| children(toks, i).find(|c| c.lemma == "sum" && c.relation == "aux"));
-                if let Some(aux) = aux {
-                    if !t.is_deponent() {
-                        add("syn.perf_passive");
-                    }
-                    if matches!(aux.mood(), 'i' | 's') {
-                        match aux.tense() {
-                            'p' => add("tense.perfect"),
-                            'i' => add("tense.pluperfect"),
-                            'f' => add("tense.futperf"),
-                            _ => {}
+            // (locutus est) and semi-deponents (ausus est). The tense of sum sets the tense of
+            // the whole: est = perfect, erat = pluperfect, erit = future perfect.
+            if t.mood() == 'p' && t.tense() == 'r' {
+                let active_sense = t.is_deponent() || SEMI_DEPONENT.contains(&t.lemma.as_str());
+                if t.voice() == 'p' || active_sense {
+                    if let Some(aux) = sum_with(toks, i) {
+                        if active_sense {
+                            add("verb.deponent");
+                        } else {
+                            add("syn.perf_passive");
+                            add("voice.passive");
+                        }
+                        if matches!(aux.mood(), 'i' | 's') {
+                            match aux.tense() {
+                                'p' => add("tense.perfect"),
+                                'i' => add("tense.pluperfect"),
+                                'f' => add("tense.futperf"),
+                                _ => {}
+                            }
+                            if aux.mood() == 's' {
+                                add("mood.subjunctive");
+                            }
                         }
                     }
                 }
             }
         }
-        if t.pos == "G-" {
-            let subj_child = governed_verbs(toks, i).iter().any(|c| c.mood() == 's');
+        // Prohibition: ne as an adverb on a subjunctive main verb (ne timueritis, do not fear).
+        if t.lemma == "ne" && t.pos != "G-" && t.head.map(|h| toks[h].is_verb() && is_subjunctive(toks, h)).unwrap_or(false) {
+            add("syn.ne_clause");
+        }
+        // The treebank occasionally labels the conjunction cum as a preposition.
+        let governed = governed_verbs(toks, i);
+        let conjunction = t.pos == "G-" || (t.lemma == "cum" && t.pos == "R-" && !governed.is_empty());
+        if conjunction {
+            let subj_child = governed.iter().any(|&j| is_subjunctive(toks, j));
             match t.lemma.as_str() {
                 "ut" if subj_child => {
-                    if t.relation == "adv" {
+                    // "ita ... ut" is a result clause even though the treebank hangs it on ita.
+                    let result = t.head.map(|h| CORRELATIVES.contains(&toks[h].lemma.as_str())).unwrap_or(false);
+                    if t.relation == "adv" || result {
                         add("syn.ut_purpose")
                     } else {
                         add("syn.ut_noun")
@@ -462,6 +522,66 @@ mod tests {
         let s = detect(&toks);
         assert!(s.contains(&"tense.perfect"));
         assert!(!s.contains(&"syn.perf_passive"));
+    }
+
+    #[test]
+    fn two_word_subjunctives_count_under_cum_and_ut() {
+        // "cum baptizatus esset adhaerebat": the treebank hangs esset under the participle.
+        let toks = vec![
+            tok("cum", "G-", "---------n", Some(3), "adv"),
+            tok("baptizo", "V-", "-srppmn--i", Some(0), "pred"),
+            tok("sum", "V-", "3sisa----i", Some(1), "obj"),
+            tok("adhaereo", "V-", "3siia----i", None, "pred"),
+        ];
+        let s = detect(&toks);
+        assert!(s.contains(&"syn.cum_clause"));
+        assert!(!s.contains(&"syn.temporal"));
+        assert!(s.contains(&"syn.perf_passive") && s.contains(&"voice.passive") && s.contains(&"tense.pluperfect"));
+    }
+
+    #[test]
+    fn ita_ut_is_a_result_clause_and_ne_can_forbid() {
+        // "impleverunt ita ut mergerentur"
+        let toks = vec![
+            tok("impleo", "V-", "3pria----i", None, "pred"),
+            tok("ita", "Df", "---------n", Some(0), "adv"),
+            tok("ut", "G-", "---------n", Some(1), "apos"),
+            tok("mergo", "V-", "3pisp----i", Some(2), "pred"),
+        ];
+        let s = detect(&toks);
+        assert!(s.contains(&"syn.ut_purpose") && !s.contains(&"syn.ut_noun"));
+        // "ne timueritis"
+        let toks = vec![tok("ne", "Df", "---------n", Some(1), "aux"), tok("timeo", "V-", "2prsa----i", None, "pred")];
+        assert!(detect(&toks).contains(&"syn.ne_clause"));
+    }
+
+    #[test]
+    fn helper_sum_does_not_add_its_own_tense() {
+        // "scriptum erat": pluperfect passive, not an imperfect.
+        let toks = vec![tok("scribo", "V-", "-srppnn--i", None, "atr"), tok("sum", "V-", "3siia----i", Some(0), "aux")];
+        let s = detect(&toks);
+        assert!(s.contains(&"tense.pluperfect") && !s.contains(&"tense.imperfect"));
+    }
+
+    #[test]
+    fn indirect_statement_with_coordinated_subject() {
+        // "dicunt non esse resurrectionem neque angelum"
+        let toks = vec![
+            tok("dico", "V-", "3ppia----i", None, "pred"),
+            tok("sum", "V-", "--pna----i", Some(0), "comp"),
+            tok("neque", "C-", "---------n", Some(1), "sub"),
+            tok("resurrectio", "Nb", "-s---fa--i", Some(2), "sub"),
+        ];
+        assert!(detect(&toks).contains(&"syn.aci"));
+    }
+
+    #[test]
+    fn semi_deponent_perfect_is_not_a_passive() {
+        // "non est ausus"
+        let toks = vec![tok("sum", "V-", "3spia----i", None, "pred"), tok("audeo", "V-", "-srppmn--i", Some(0), "xobj")];
+        let s = detect(&toks);
+        assert!(!s.contains(&"syn.perf_passive") && !s.contains(&"voice.passive"));
+        assert!(s.contains(&"verb.deponent") && s.contains(&"tense.perfect"));
     }
 
     #[test]

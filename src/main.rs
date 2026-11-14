@@ -38,6 +38,15 @@ enum Cmd {
         #[arg(default_value = "eval/grader_cases.json")]
         cases: String,
     },
+    /// Audit the skill tags on a random sample of sentences against an independent reading.
+    CheckTags {
+        /// Number of sentences to sample.
+        #[arg(long, default_value_t = 200)]
+        n: usize,
+        /// Where to write the disagreements.
+        #[arg(long, default_value = "eval/tag_check.tsv")]
+        report: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -45,6 +54,7 @@ fn main() -> Result<()> {
     match cli.cmd {
         Some(Cmd::BuildCorpus { force }) => corpus::build(force),
         Some(Cmd::EvalGrader { cases }) => eval::run(&cases),
+        Some(Cmd::CheckTags { n, report }) => eval::check_tags(n, &report),
         None => run_tui(),
     }
 }

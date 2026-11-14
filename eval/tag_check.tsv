@@ -1,0 +1,37 @@
+skill	who tagged it	citation	text
+adj.comparative	model only	Matthew 10:6	sed potius ite ad oves quae perierunt domus Israhel
+adj.comparative	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+case.abl	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+case.dat	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+mood.infinitive	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+mood.infinitive	rules only	John 20:17	nondum enim ascendi ad Patrem meum
+mood.infinitive	rules only	Luke 5:18	et quaerebant eum inferre et ponere ante eum
+mood.participle	rules only	Luke 8:8	et ortum fecit fructum centuplum
+mood.subjunctive	rules only	Romans 8:34	quis est qui condemnet
+pron.interrogative	model only	Luke 4:34	scio te qui sis
+pron.interrogative	rules only	Mark 5:16	et narraverunt illis qui viderant qualiter factum esset ei qui daemonium habuerat et de porcis
+pron.interrogative	rules only	Romans 8:34	quis est qui condemnet
+pron.relative	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+pron.relative	rules only	Galatians 4:1	quanto tempore heres parvulus est nihil differt servo cum sit dominus omnium
+pron.relative	rules only	John 8:38	et vos quae vidistis apud patrem vestrum facitis
+pron.relative	rules only	Luke 4:34	scio te qui sis
+pron.relative	rules only	Romans 8:34	quis est qui condemnet
+syn.indirect_question	model only	Luke 4:34	scio te qui sis
+syn.perf_passive	rules only	Luke 12:40	et vos estote parati quia qua hora non putatis Filius hominis venit
+syn.quod_statement	rules only	Acts 18:9-10	noli timere sed loquere et ne taceas propter quod ego sum te cum et nemo adponetur tibi ut noceat te quoniam populus est mihi multus in hac civitate
+syn.temporal	rules only	Romans 12:15	gaudere cum gaudentibus flere cum flentibus
+syn.ut_noun	model only	John 11:37	non poterat hic qui aperuit oculos caeci facere ut et hic non moreretur
+syn.ut_purpose	model only	Matthew 4:14	ut adimpleretur quod dictum est per Esaiam prophetam
+syn.ut_purpose	rules only	John 11:37	non poterat hic qui aperuit oculos caeci facere ut et hic non moreretur
+tense.imperfect	rules only	Luke 5:18	et quaerebant eum inferre et ponere ante eum
+tense.perfect	model only	John 20:17	nondum enim ascendi ad Patrem meum
+tense.perfect	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+tense.perfect	rules only	John 10:15	sicut novit me Pater et ego agnosco Patrem
+tense.perfect	rules only	John 8:38	et vos quae vidistis apud patrem vestrum facitis
+tense.perfect	rules only	Luke 8:8	et ortum fecit fructum centuplum
+tense.pluperfect	model only	Acts 4:14	hominem quoque videntes stantem cum eis qui curatus fuerat nihil poterant contradicere
+verb.deponent	rules only	Luke 8:8	et ortum fecit fructum centuplum
+voice.passive	rules only	Acts 15:22	tunc placuit apostolis et senioribus cum omni ecclesia eligere viros ex eis et mittere Antiochiam cum Paulo et Barnaba Iudam qui cognominatur Barsabban et Silam viros primos in fratribus
+voice.passive	rules only	John 20:17	nondum enim ascendi ad Patrem meum
+voice.passive	rules only	Luke 12:40	et vos estote parati quia qua hora non putatis Filius hominis venit
+voice.passive	rules only	Luke 18:26	et quis potest salvus fieri

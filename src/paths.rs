@@ -36,3 +36,10 @@ pub fn now() -> i64 {
 }
 
 pub const DAY: i64 = 86_400;
+
+/// Unix time of the most recent local midnight.
+pub fn day_start() -> i64 {
+    use chrono::{Local, TimeZone};
+    let midnight = Local::now().date_naive().and_hms_opt(0, 0, 0);
+    midnight.and_then(|d| Local.from_local_datetime(&d).earliest()).map(|t| t.timestamp()).unwrap_or_else(|| now() - now() % DAY)
+}

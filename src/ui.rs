@@ -1,6 +1,6 @@
 //! Rendering. Reads `App` state and draws it; holds no state of its own.
 
-use crate::app::{App, Mode, Phase, PromptKind, Screen, Session, HOME_ITEMS, PLACEMENTS};
+use crate::app::{App, DrillRow, Mode, PPhase, Passage, Phase, PromptKind, Screen, Session, HOME_ITEMS, PLACEMENTS};
 use crate::learner::{self, Status};
 use crate::skills;
 use crate::store::{Exercise, Source};
@@ -29,6 +29,7 @@ fn status_style(s: Status) -> Style {
     match s {
         Status::Strong => Style::default().fg(GOOD),
         Status::Shaky => Style::default().fg(WARN),
+        Status::Rusty => Style::default().fg(Color::Magenta),
         Status::Weak => Style::default().fg(BAD),
         Status::Untested => dim(),
     }
@@ -83,6 +84,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Sources => draw_sources(f, app, body),
         Screen::Skills => draw_skills(f, app, body),
         Screen::Stats => draw_stats(f, app, body),
+        Screen::Passage => draw_passage(f, app, body),
         Screen::Prompt(kind) => draw_prompt(f, app, body, kind),
     };
     let mut status: Line = match (&app.busy, app.session.as_ref().and_then(|s| s.error.clone())) {
@@ -133,11 +135,41 @@ fn draw_placement(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
 }
 
 fn draw_home(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
-    let [menu, info] = Layout::vertical([Constraint::Length(HOME_ITEMS.len() as u16 + 2), Constraint::Min(0)]).areas(area);
+    let [today, menu, info] = Layout::vertical([
+        Constraint::Length(app.plan.len() as u16 + 4),
+        Constraint::Length(HOME_ITEMS.len() as u16 + 2),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+
+    // Today's plan: the next thing to do is always highlighted.
+    let mut lines = Vec::new();
+    let next = app.plan.iter().position(|s| !s.done);
+    for (i, step) in app.plan.iter().enumerate() {
+        let sel = i == app.home_idx;
+        let (mark, mark_style) = if step.done { ("✓", Style::default().fg(GOOD)) } else if Some(i) == next { ("●", accent()) } else { ("○", dim()) };
+        let title_style = if step.done { dim() } else if sel { bold().fg(ACCENT) } else { Style::default() };
+        lines.push(Line::from(vec![
+            Span::styled(if sel { " ▸ " } else { "   " }, accent()),
+            Span::styled(format!("{mark} "), mark_style),
+            Span::styled(format!("{:<40}", step.title.chars().take(40).collect::<String>()), title_style),
+            Span::styled(step.reason.clone(), dim()),
+        ]));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled(
+        match next {
+            Some(_) => "   Press Enter to do the highlighted step. That is all you need to decide.",
+            None => "   Today's plan is done. Anything below is extra.",
+        },
+        if next.is_some() { Style::default() } else { Style::default().fg(GOOD) },
+    )));
+    f.render_widget(Paragraph::new(lines).block(panel("Today")), today);
+
     let due = app.store.reviews_due().len();
     let mut lines = Vec::new();
     for (i, (name, desc)) in HOME_ITEMS.iter().enumerate() {
-        let sel = i == app.home_idx;
+        let sel = app.home_idx == app.plan.len() + i;
         let mut desc = desc.to_string();
         if *name == "Review" {
             desc = format!("{due} due. {desc}");
@@ -149,22 +181,24 @@ fn draw_home(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
             Span::styled(desc, dim()),
         ]));
     }
-    f.render_widget(Paragraph::new(lines).block(panel("Menu")), menu);
+    f.render_widget(Paragraph::new(lines).block(panel("Or choose for yourself")), menu);
 
     let focus = app.store.focus();
     let avoid = app.store.avoid();
     let names = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>().join(", ") };
     let scope = app.store.scope();
+    let cov = app.store.coverage();
     let info_lines = vec![
-        Line::from(vec![Span::styled("Sources   ", dim()), Span::raw(format!("{} ({} sentences)", app.store.scope_label(&scope), app.store.count_scope(&scope)))]),
-        Line::from(vec![Span::styled("Focus     ", dim()), Span::raw(names(&focus))]),
-        Line::from(vec![Span::styled("Avoiding  ", dim()), Span::raw(names(&avoid))]),
-        Line::from(vec![Span::styled("Attempts  ", dim()), Span::raw(format!("{} counted, {} words in review", app.store.counted_attempts(), app.store.lemmas_tracked()))]),
-        Line::raw(""),
+        Line::from(vec![Span::styled("Sources     ", dim()), Span::raw(format!("{} ({} sentences)", app.store.scope_label(&scope), app.store.count_scope(&scope)))]),
+        Line::from(vec![Span::styled("Focus       ", dim()), Span::raw(names(&focus)), Span::styled("   avoiding ", dim()), Span::raw(names(&avoid))]),
+        Line::from(vec![
+            Span::styled("Vocabulary  ", dim()),
+            Span::raw(format!("{} words taken as known, covering {:.0}% of the text", cov.known, cov.of_text * 100.0)),
+        ]),
         Line::from(Span::styled("Latin text and annotation: PROIEL Treebank, Jerome's Vulgate (CC BY-NC-SA). English: Douay-Rheims.", dim())),
     ];
-    f.render_widget(Paragraph::new(info_lines).block(panel("Now")).wrap(Wrap { trim: false }), info);
-    keys(&[("↑↓", "move"), ("Enter", "open"), ("1-8", "jump"), ("q", "quit")])
+    f.render_widget(Paragraph::new(info_lines).block(panel("Where you are")).wrap(Wrap { trim: false }), info);
+    keys(&[("Enter", "start"), ("↑↓", "move"), ("1-8", "jump"), ("q", "quit")])
 }
 
 fn draw_prompt(f: &mut Frame, app: &App, area: Rect, kind: PromptKind) -> Line<'static> {
@@ -225,12 +259,12 @@ fn draw_sources(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
         }
         lines.push(Line::from(spans));
     }
-    let title = if app.src_pick_book { "Read through: choose a book" } else { "Sources" };
-    let [list, note] = Layout::vertical([Constraint::Min(3), Constraint::Length(4)]).areas(area);
+    let title = if app.src_pick_book { "Read a book" } else { "Sources" };
+    let [list, note] = Layout::vertical([Constraint::Min(3), Constraint::Length(5)]).areas(area);
     let h = list.height.saturating_sub(2) as usize;
     f.render_widget(Paragraph::new(windowed(lines, app.src_idx, h)).block(panel(title)), list);
     let note_text = if app.src_pick_book {
-        "Reading goes sentence by sentence in order and remembers your place. Some epistles are only partly annotated in the treebank, so they have few sentences.".to_string()
+        "Enter reads the next passage: several sentences together, then a few questions, and you translate only the sentences you did not follow. Press s to go sentence by sentence, translating each. Your place is kept either way. Some epistles are only partly annotated, so they have few sentences.".to_string()
     } else if app.src_scope.items.is_empty() {
         format!("Nothing ticked means everything: {} sentences. Tick books to narrow practice and drills to them.", app.store.count_scope(&app.src_scope))
     } else {
@@ -238,7 +272,7 @@ fn draw_sources(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
     };
     f.render_widget(Paragraph::new(Span::styled(note_text, dim())).block(panel("Note")).wrap(Wrap { trim: false }), note);
     if app.src_pick_book {
-        keys(&[("↑↓", "move"), ("Enter", "read"), ("x", "restart book"), ("Esc", "back")])
+        keys(&[("Enter", "read a passage"), ("s", "sentence by sentence"), ("x", "restart book"), ("Esc", "back")])
     } else {
         keys(&[("Space", "tick"), ("< >", "first chapter"), ("- +", "last chapter"), ("a", "all"), ("Enter", "save"), ("Esc", "cancel")])
     }
@@ -257,50 +291,65 @@ fn draw_skills(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
     let mut lines: Vec<Line> = Vec::new();
     let mut selected_line = 0;
     let mut group = "";
-    for (i, r) in rows.iter().enumerate() {
-        if r.skill.group != group {
-            group = r.skill.group;
+    for (i, row) in rows.iter().enumerate() {
+        let (row_group, name, count) = match row {
+            DrillRow::Contrast(c, n) => ("Tell them apart (two skills mixed)", c.name, *n),
+            DrillRow::Skill(r) => (r.skill.group, r.skill.name, r.count),
+        };
+        if row_group != group {
+            group = row_group;
             lines.push(Line::from(Span::styled(format!(" {group}"), dim().add_modifier(Modifier::BOLD))));
         }
         let sel = i == app.skill_idx;
         if sel {
             selected_line = lines.len();
         }
-        let flag = if focus.iter().any(|s| s == r.skill.id) {
-            Span::styled(" focus", accent())
-        } else if avoid.iter().any(|s| s == r.skill.id) {
-            Span::styled(" avoid", Style::default().fg(BAD))
-        } else {
-            Span::raw("")
-        };
-        let name: String = r.skill.name.chars().take(44).collect();
-        lines.push(Line::from(vec![
+        let name: String = name.chars().take(44).collect();
+        let mut spans = vec![
             Span::styled(if sel { " ▸ " } else { "   " }, accent()),
             Span::styled(format!("{name:<45}"), if sel { bold().fg(ACCENT) } else { Style::default() }),
-            Span::styled(format!("{:<9}", r.status.label()), status_style(r.status)),
-            Span::styled(format!("{:>5}", r.count), dim()),
-            flag,
-        ]));
+        ];
+        match row {
+            DrillRow::Contrast(..) => spans.push(Span::styled(format!("{:<9}{:>5}", "", count), dim())),
+            DrillRow::Skill(r) => {
+                spans.push(Span::styled(format!("{:<9}", r.status.label()), status_style(r.status)));
+                spans.push(Span::styled(format!("{:>5}", r.count), dim()));
+                if focus.iter().any(|s| s == r.skill.id) {
+                    spans.push(Span::styled(" focus", accent()));
+                } else if avoid.iter().any(|s| s == r.skill.id) {
+                    spans.push(Span::styled(" avoid", Style::default().fg(BAD)));
+                }
+            }
+        }
+        lines.push(Line::from(spans));
     }
     let h = left.height.saturating_sub(2) as usize;
-    f.render_widget(Paragraph::new(windowed(lines, selected_line, h)).block(panel("Drill a skill   (status · sentences in your sources)")), left);
+    f.render_widget(Paragraph::new(windowed(lines, selected_line, h)).block(panel("Drill   (status · sentences in your sources)")), left);
     if wide {
-        if let Some(r) = rows.get(app.skill_idx) {
-            let text = vec![
+        let text = match rows.get(app.skill_idx) {
+            Some(DrillRow::Contrast(c, _)) => vec![
+                Line::from(Span::styled(c.name, bold())),
+                Line::raw(""),
+                Line::raw(c.card),
+                Line::raw(""),
+                Line::from(Span::styled("Enter starts a mixed drill. Before each sentence you say which of the two it contains, then translate it.", dim())),
+            ],
+            Some(DrillRow::Skill(r)) => vec![
                 Line::from(Span::styled(r.skill.name, bold())),
                 Line::raw(""),
                 Line::raw(r.skill.card),
                 Line::raw(""),
-                Line::from(Span::styled("Enter starts a drill: sentences with this feature, easiest first, each otherwise within your reach.", dim())),
-            ];
-            f.render_widget(Paragraph::new(text).block(panel("About")).wrap(Wrap { trim: false }), right);
-        }
+                Line::from(Span::styled("Enter starts a drill: sentences with this feature, easiest first, with everything else within your reach.", dim())),
+            ],
+            None => vec![],
+        };
+        f.render_widget(Paragraph::new(text).block(panel("About")).wrap(Wrap { trim: false }), right);
     }
     keys(&[("Enter", "drill"), ("f", "focus"), ("x", "avoid"), ("c", "clear"), ("t", "tell the tutor"), ("/", "word drill"), ("Esc", "back")])
 }
 
 fn draw_stats(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
-    let [top, rest] = Layout::vertical([Constraint::Length(6), Constraint::Min(3)]).areas(area);
+    let [top, rest] = Layout::vertical([Constraint::Length(7), Constraint::Min(3)]).areas(area);
     let a = app.ability();
     let recent: Vec<f64> = {
         let mut v = Vec::new();
@@ -329,6 +378,15 @@ fn draw_stats(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
             app.store.reviews_due().len(),
             app.store.lemmas_tracked()
         )),
+        {
+            let cov = app.store.coverage();
+            Line::raw(format!(
+                "Vocabulary: {} of {} words taken as known, covering {:.0}% of the running text",
+                cov.known,
+                cov.total,
+                cov.of_text * 100.0
+            ))
+        },
     ];
     f.render_widget(Paragraph::new(summary).block(panel("Progress")).wrap(Wrap { trim: false }), top);
 
@@ -344,7 +402,8 @@ fn draw_stats(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
             }
             cols[col].push(Line::from(Span::styled(group, dim().add_modifier(Modifier::BOLD))));
         }
-        let (ok, bad) = states.get(r.skill.id).copied().unwrap_or((0.0, 0.0));
+        let st = states.get(r.skill.id).copied().unwrap_or_default();
+        let (ok, bad) = (st.ok, st.bad);
         let n = ok + bad;
         let bar = if n < 0.5 { "·····".to_string() } else { let k = ((ok + 1.0) / (n + 2.0) * 5.0).round() as usize; format!("{}{}", "■".repeat(k), "□".repeat(5 - k.min(5))) };
         let name: String = r.skill.name.chars().take(36).collect();
@@ -373,6 +432,10 @@ fn latin_line(s: &Session, ex: &Exercise) -> Line<'static> {
         }
     }
     let show_cursor = (s.phase == Phase::Answering && s.on_passage) || matches!(s.phase, Phase::Probe | Phase::ProbeDone);
+    let fixing: &[usize] = match (s.phase, s.fixes.get(s.fix_idx)) {
+        (Phase::Fix | Phase::FixDone, Some(fx)) => &fx.tokens,
+        _ => &[],
+    };
     let mut spans = Vec::new();
     for (i, w) in ex.words.iter().enumerate() {
         let mut st = Style::default().add_modifier(Modifier::BOLD);
@@ -381,7 +444,7 @@ fn latin_line(s: &Session, ex: &Exercise) -> Line<'static> {
         } else if s.glossed.contains(&i) {
             st = st.fg(ACCENT);
         }
-        if show_cursor && i == s.cursor {
+        if (show_cursor && i == s.cursor) || fixing.contains(&i) {
             st = st.add_modifier(Modifier::REVERSED);
         }
         spans.push(Span::styled(w.form.clone(), st));
@@ -441,7 +504,7 @@ fn draw_session(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
         plines.push(Line::raw(""));
     }
     plines.push(latin_line(s, ex));
-    let progress = format!("{} · {} of {}", s.label, (s.done + if matches!(s.phase, Phase::Answering | Phase::Grading | Phase::SelfGrade) { 1 } else { 0 }).min(s.target), s.target);
+    let progress = format!("{} · {} of {}", s.label, (s.done + if matches!(s.phase, Phase::Spot | Phase::Answering | Phase::Grading | Phase::SelfGrade) { 1 } else { 0 }).min(s.target), s.target);
     let title = if ex.source == Source::Generated { format!("{}  ·  {progress}", ex.citation) } else { format!("{}  ·  {progress}", ex.citation) };
     let mut block = panel(&title);
     if ex.source == Source::Generated {
@@ -482,8 +545,35 @@ fn draw_session(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
 
 fn lower_content(app: &App, s: &Session, ex: &Exercise) -> (&'static str, Vec<Line<'static>>, Line<'static>) {
     match s.phase {
+        Phase::Spot => {
+            let Some(p) = &s.probe else { return ("Which is it?", vec![], Line::raw("")) };
+            let mut lines = vec![Line::from(Span::styled(p.question.clone(), bold())), Line::raw("")];
+            for (i, o) in p.options.iter().enumerate() {
+                lines.push(Line::raw(format!("  {}  {o}", i + 1)));
+            }
+            ("Which is it?", lines, keys(&[("1", p.options[0]), ("2", p.options[1]), ("Esc", "finish")]))
+        }
         Phase::Answering => {
-            let lines = vec![input_line(&s.input.text, if s.on_passage { usize::MAX / 2 } else { s.input.cursor })];
+            let mut lines = Vec::new();
+            if let Some((right, text)) = &s.note {
+                lines.push(Line::from(Span::styled(text.clone(), Style::default().fg(if *right { GOOD } else { WARN }))));
+                lines.push(Line::raw(""));
+            }
+            lines.push(input_line(&s.input.text, if s.on_passage { usize::MAX / 2 } else { s.input.cursor }));
+            lines.push(Line::raw(""));
+            if !s.new_words.is_empty() {
+                let n = s.new_words.len();
+                lines.push(Line::from(Span::styled(
+                    format!("{n} word{} here may be new to you. Press Tab to look one up.", if n == 1 { "" } else { "s" }),
+                    dim(),
+                )));
+            }
+            if app.store.counted_attempts() < 3 {
+                lines.push(Line::from(Span::styled(
+                    "Type what the bold Latin means in English and press Enter. The grey line above it is the sentence before, for context.",
+                    dim(),
+                )));
+            }
             let footer = if s.on_passage {
                 keys(&[("←→", "choose word"), ("g", "meaning"), ("p", "parse"), ("Tab", "back to typing")])
             } else {
@@ -525,7 +615,7 @@ fn lower_content(app: &App, s: &Session, ex: &Exercise) -> (&'static str, Vec<Li
                 Span::styled(format!("Self-rated {:.0}%", s.self_score.unwrap_or(score) * 100.0), score_style(score).add_modifier(Modifier::BOLD))
             };
             let mut head = vec![headline];
-            if let Some(a) = s.applied {
+            if let Some(a) = &s.applied {
                 if (a.after - a.before).abs() >= 0.05 {
                     head.push(Span::styled(format!("    level {:.1} → {:.1}", a.before, a.after), dim()));
                 }
@@ -574,8 +664,44 @@ fn lower_content(app: &App, s: &Session, ex: &Exercise) -> (&'static str, Vec<Li
                 lines.push(input_line(&s.input.text, s.input.cursor));
                 return ("Feedback", lines, keys(&[("Enter", "ask"), ("Esc", "cancel")]));
             }
-            let footer = keys(&[("Enter", "next"), ("t", "try again"), ("w", "all words"), ("a", "ask a question"), ("PgUp/PgDn", "scroll"), ("Esc", "finish")]);
+            if let Some(a) = &s.applied {
+                if !a.learned.is_empty() {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::from(Span::styled(format!("Now counted as known: {}", a.learned.join(", ")), Style::default().fg(GOOD))));
+                }
+            }
+            let pending = !s.retry && !s.fixes_done && !s.fixes.is_empty();
+            let enter = if pending { "fix what you missed" } else { "next" };
+            let footer = keys(&[("Enter", enter), ("t", "try again"), ("w", "all words"), ("a", "ask a question"), ("PgUp/PgDn", "scroll"), ("Esc", "finish")]);
             ("Feedback", lines, footer)
+        }
+        Phase::Fix | Phase::FixDone => {
+            let Some(fx) = s.fixes.get(s.fix_idx) else { return ("Fix it", vec![], Line::raw("")) };
+            let mut lines = Vec::new();
+            if fx.whole {
+                lines.push(Line::from(Span::styled("Now translate the whole sentence once more, from memory.", bold())));
+            } else {
+                lines.push(Line::from(vec![Span::styled("Translate just this part again: ", bold()), Span::styled(fx.latin.clone(), bold().fg(ACCENT))]));
+            }
+            lines.push(Line::from(Span::styled("Getting it right yourself is what makes the correction stick. This is not scored.", dim())));
+            lines.push(Line::raw(""));
+            match &fx.typed {
+                None => {
+                    lines.push(input_line(&s.input.text, s.input.cursor));
+                    ("Fix it", lines, keys(&[("Enter", "check"), ("Esc", "skip")]))
+                }
+                Some(t) => {
+                    lines.push(Line::from(vec![Span::styled("You wrote   ", dim()), Span::raw(t.clone())]));
+                    lines.push(Line::from(vec![Span::styled("Expected    ", dim()), Span::raw(fx.expected.clone())]));
+                    lines.push(Line::raw(""));
+                    lines.push(if fx.matched {
+                        Line::from(Span::styled("That is it.", Style::default().fg(GOOD).add_modifier(Modifier::BOLD)))
+                    } else {
+                        Line::from(Span::styled("Compare the two before you go on.", Style::default().fg(WARN)))
+                    });
+                    ("Fix it", lines, keys(&[("Enter", "carry on")]))
+                }
+            }
         }
         Phase::Probe | Phase::ProbeDone => {
             let Some(p) = &s.probe else { return ("Quick check", vec![], Line::raw("")) };
@@ -603,14 +729,19 @@ fn lower_content(app: &App, s: &Session, ex: &Exercise) -> (&'static str, Vec<Li
 
 fn draw_card(f: &mut Frame, s: &Session, area: Rect) -> Line<'static> {
     let Some(card) = &s.card else { return Line::raw("") };
-    let mut lines = vec![Line::from(Span::styled(card.skill.name, bold().fg(ACCENT))), Line::raw(""), Line::raw(card.skill.card), Line::raw("")];
+    let mut lines = vec![Line::from(Span::styled(card.title, bold().fg(ACCENT))), Line::raw(""), Line::raw(card.text), Line::raw("")];
     if let Some(ex) = &card.example {
         lines.push(Line::from(Span::styled("Example", dim().add_modifier(Modifier::BOLD))));
         lines.push(Line::from(vec![Span::styled(ex.text.clone(), bold()), Span::styled(format!("   {}", ex.citation), dim())]));
         lines.push(Line::from(Span::styled(ex.reference.clone(), dim())));
         lines.push(Line::raw(""));
     }
-    lines.push(Line::from(Span::styled(format!("{} sentences follow, easiest first.", s.target), dim())));
+    let what = if s.contrast.is_some() {
+        format!("{} sentences follow, the two kinds mixed. Before each one you say which it contains, then translate it.", s.target)
+    } else {
+        format!("{} sentences follow, easiest first.", s.target)
+    };
+    lines.push(Line::from(Span::styled(what, dim())));
     f.render_widget(Paragraph::new(lines).block(panel(&s.label)).wrap(Wrap { trim: false }), area);
     keys(&[("Enter", "begin"), ("Esc", "back")])
 }
@@ -622,7 +753,7 @@ fn draw_summary(f: &mut Frame, app: &App, s: &Session, area: Rect) -> Line<'stat
         lines.push(Line::raw("No sentences attempted."));
     } else {
         lines.push(Line::from(vec![
-            Span::raw(format!("{} sentences · average ", s.scores.len())),
+            Span::raw(format!("{} sentence{} · average ", s.scores.len(), if s.scores.len() == 1 { "" } else { "s" })),
             Span::styled(format!("{:.0}%", s.average() * 100.0), score_style(s.average()).add_modifier(Modifier::BOLD)),
         ]));
         let marks: Vec<Span> = s.scores.iter().map(|sc| Span::styled("■ ", score_style(*sc))).collect();
@@ -635,17 +766,187 @@ fn draw_summary(f: &mut Frame, app: &App, s: &Session, area: Rect) -> Line<'stat
         if s.probes_asked > 0 {
             lines.push(Line::raw(format!("Quick checks: {} of {} right", s.probes_right, s.probes_asked)));
         }
+        if !s.learned.is_empty() {
+            lines.push(Line::from(vec![Span::styled("Words now counted as known: ", dim()), Span::styled(s.learned.join(", "), Style::default().fg(GOOD))]));
+        }
     }
     if let Some(e) = &s.error {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(e.clone(), Style::default().fg(WARN))));
     }
-    let due = app.store.lemmas_due().len();
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    if let Some(rec) = &s.offer {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![Span::styled("Worth fixing  ", bold().fg(WARN)), Span::raw(rec.reason())]));
+        lines.push(Line::from(Span::styled(format!("              Press d for a short drill on it now ({}).", rec.title().trim_start_matches("Drill: ")), dim())));
+    }
     lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        format!("{} sentences and {} words are due for review; due words are worked into your next practice.", app.store.reviews_due().len(), due),
-        dim(),
-    )));
+    match &s.next {
+        Some(step) => {
+            lines.push(Line::from(vec![Span::styled("Next today    ", bold().fg(ACCENT)), Span::raw(step.title.clone()), Span::styled(format!("  ({})", step.reason), dim())]));
+            pairs.push(("Enter", "carry on with that"));
+        }
+        None => {
+            lines.push(Line::from(Span::styled("Today's plan is done.", Style::default().fg(GOOD))));
+            pairs.push(("Enter", "menu"));
+        }
+    }
+    if s.offer.is_some() {
+        pairs.push(("d", "drill it now"));
+    }
+    pairs.push(("Esc", "menu"));
     f.render_widget(Paragraph::new(lines).block(panel(&s.label)).wrap(Wrap { trim: false }), area);
-    keys(&[("Enter", "menu")])
+    keys(&pairs)
+}
+
+// ---------- passage reading ----------
+
+fn passage_text(p: &Passage) -> Vec<Line<'static>> {
+    let missed: Vec<usize> = p.questions().iter().zip(&p.results).filter(|(_, r)| r.result != "correct").map(|(q, _)| q.sentence as usize - 1).collect();
+    let asking = match p.phase {
+        PPhase::Questions => p.questions().get(p.q_idx).map(|q| q.sentence as usize - 1),
+        _ => None,
+    };
+    let show_cursor = p.on_text && matches!(p.phase, PPhase::Reading | PPhase::Questions);
+    let mut lines = Vec::new();
+    let mut pos = 0;
+    for (i, ex) in p.sents.iter().enumerate() {
+        let num_style = if missed.contains(&i) { Style::default().fg(BAD).add_modifier(Modifier::BOLD) } else if asking == Some(i) { accent().add_modifier(Modifier::BOLD) } else { dim() };
+        let mut spans = vec![Span::styled(format!("{:>2}  ", i + 1), num_style)];
+        for (j, w) in ex.words.iter().enumerate() {
+            let mut st = Style::default();
+            if p.glossed.contains(&pos) {
+                st = st.fg(ACCENT);
+            }
+            if asking == Some(i) {
+                st = st.add_modifier(Modifier::BOLD);
+            }
+            if show_cursor && pos == p.cursor {
+                st = st.add_modifier(Modifier::REVERSED);
+            }
+            spans.push(Span::styled(w.form.clone(), st));
+            if !w.glue && j + 1 < ex.words.len() {
+                spans.push(Span::raw(" "));
+            }
+            pos += 1;
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
+fn draw_passage(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
+    let Some(p) = app.passage.as_ref() else { return Line::raw("") };
+    let wide = area.width >= 100;
+    let [main, side] = if wide {
+        Layout::horizontal([Constraint::Min(40), Constraint::Length(40)]).areas(area)
+    } else {
+        Layout::horizontal([Constraint::Min(10), Constraint::Length(0)]).areas(area)
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    let footer;
+    let title;
+    match p.phase {
+        PPhase::Reading => {
+            title = "Read";
+            lines.push(Line::from(Span::styled("Read the passage through for its meaning. You are not translating it.", bold())));
+            lines.push(Line::raw(if app.ai.is_some() {
+                "Look up any word you need. When you have followed it, press Enter for a few questions; you translate only the sentences the questions show you missed."
+            } else {
+                "Look up any word you need. When you have read it, press Enter and mark the sentences you could not follow; you translate only those."
+            }));
+            if p.waiting {
+                lines.push(Line::from(Span::styled(format!("{} Writing the questions…", spinner(app.tick)), accent())));
+            }
+            footer = keys(&[("←→", "word"), ("↑↓", "sentence"), ("g", "meaning"), ("p", "parse"), ("Enter", "I have read it"), ("Esc", "leave")]);
+        }
+        PPhase::Questions => {
+            title = "Questions";
+            let qs = p.questions();
+            for (i, a) in p.answers.iter().enumerate() {
+                lines.push(Line::from(Span::styled(format!("{}. {}", i + 1, qs[i].question), dim())));
+                lines.push(Line::from(Span::styled(format!("   {a}"), dim())));
+            }
+            if let Some(q) = qs.get(p.q_idx) {
+                lines.push(Line::from(Span::styled(format!("{}. {}", p.q_idx + 1, q.question), bold())));
+                lines.push(Line::from(Span::styled(format!("   Question {} of {}, on sentence {}. Answer in English, briefly.", p.q_idx + 1, qs.len(), q.sentence), dim())));
+                lines.push(input_line(&p.input.text, if p.on_text { usize::MAX / 2 } else { p.input.cursor }));
+            }
+            footer = if p.on_text {
+                keys(&[("←→", "word"), ("g", "meaning"), ("p", "parse"), ("Tab", "back to answering")])
+            } else {
+                keys(&[("Enter", "answer"), ("Tab", "look up a word"), ("Esc", "leave")])
+            };
+        }
+        PPhase::Checking => {
+            title = "Questions";
+            lines.push(Line::from(Span::styled(format!("{} Checking your answers…", spinner(app.tick)), accent())));
+            footer = keys(&[("Esc", "leave")]);
+        }
+        PPhase::Results => {
+            title = "How you did";
+            let mut missed: Vec<i64> = Vec::new();
+            for (i, (q, r)) in p.questions().iter().zip(&p.results).enumerate() {
+                let (mark, st) = match r.result.as_str() {
+                    "correct" => ("✓", Style::default().fg(GOOD)),
+                    "partial" => ("~", Style::default().fg(WARN)),
+                    _ => ("✗", Style::default().fg(BAD)),
+                };
+                if r.result != "correct" && !missed.contains(&q.sentence) {
+                    missed.push(q.sentence);
+                }
+                lines.push(Line::from(vec![Span::styled(format!("{mark} "), st.add_modifier(Modifier::BOLD)), Span::styled(q.question.clone(), bold())]));
+                lines.push(Line::from(vec![Span::styled("  You said  ", dim()), Span::raw(p.answers.get(i).cloned().unwrap_or_default())]));
+                lines.push(Line::raw(format!("  {}", r.comment)));
+                lines.push(Line::raw(""));
+            }
+            missed.sort();
+            if missed.is_empty() {
+                lines.push(Line::from(Span::styled("You followed the passage. Nothing to translate.", Style::default().fg(GOOD).add_modifier(Modifier::BOLD))));
+                footer = keys(&[("Enter", "finish"), ("PgUp/PgDn", "scroll")]);
+            } else {
+                let list = missed.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+                lines.push(Line::from(Span::styled(format!("Next you translate sentence{} {list}, the one{} you missed.", if missed.len() == 1 { "" } else { "s" }, if missed.len() == 1 { "" } else { "s" }), bold())));
+                footer = keys(&[("Enter", "translate them"), ("PgUp/PgDn", "scroll"), ("Esc", "leave")]);
+            }
+        }
+        PPhase::Mark => {
+            title = "What did you follow?";
+            lines.push(Line::from(Span::styled("Which sentences could you not follow?", bold())));
+            lines.push(Line::raw("Type their numbers with spaces between (for example 2 5), or just press Enter if you followed them all."));
+            lines.push(input_line(&p.input.text, p.input.cursor));
+            footer = keys(&[("Enter", "confirm"), ("Esc", "leave")]);
+        }
+    }
+    let inner = main.width.saturating_sub(2).max(10) as usize;
+    let need: usize = lines.iter().map(|l| l.width() / inner + 1).sum::<usize>() + 2;
+    let lower_h = (need as u16).clamp(5, main.height.saturating_sub(6).max(5));
+    let [text_area, lower] = Layout::vertical([Constraint::Min(5), Constraint::Length(lower_h)]).areas(main);
+    f.render_widget(Paragraph::new(passage_text(p)).block(panel(&p.title)).wrap(Wrap { trim: false }), text_area);
+    f.render_widget(Paragraph::new(lines).block(panel(title)).wrap(Wrap { trim: false }).scroll((p.scroll, 0)), lower);
+    if wide {
+        let mut wl = Vec::new();
+        if p.on_text {
+            if let Some((si, wi)) = p.locate(p.cursor) {
+                let w = &p.sents[si].words[wi];
+                wl.push(Line::from(vec![Span::styled("Selected: ", dim()), Span::styled(w.form.clone(), bold().add_modifier(Modifier::REVERSED))]));
+                wl.push(Line::raw(""));
+            }
+        }
+        for pos in p.glossed.iter().rev() {
+            if let Some((si, wi)) = p.locate(*pos) {
+                let w = &p.sents[si].words[wi];
+                wl.push(Line::from(vec![Span::styled(w.form.clone(), bold()), Span::styled(format!("  {}", w.lemma), accent())]));
+                wl.push(Line::raw(format!("  {}", if w.gloss.is_empty() { "(looking up)" } else { &w.gloss })));
+                if p.parsed.contains(pos) {
+                    wl.push(Line::from(Span::styled(format!("  {}", w.parse), dim())));
+                }
+            }
+        }
+        if p.glossed.is_empty() {
+            wl.push(Line::from(Span::styled("Words you look up appear here, newest first. Each one is queued to come back in practice.", dim())));
+        }
+        f.render_widget(Paragraph::new(wl).block(panel("Words")).wrap(Wrap { trim: false }), side);
+    }
+    footer
 }

@@ -5,7 +5,7 @@ use crate::skills;
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -112,7 +112,25 @@ CREATE TABLE IF NOT EXISTS generated(id INTEGER PRIMARY KEY, ts INTEGER, topic T
 CREATE TABLE IF NOT EXISTS bookmarks(book_id INTEGER PRIMARY KEY, sentence_id INTEGER);
 CREATE TABLE IF NOT EXISTS gloss_cache(lemma TEXT PRIMARY KEY, gloss TEXT);
 CREATE TABLE IF NOT EXISTS probes(id INTEGER PRIMARY KEY, ts INTEGER, skill TEXT, correct INTEGER);
+CREATE TABLE IF NOT EXISTS vocab(lemma TEXT PRIMARY KEY, seen INTEGER, ok REAL, last_ts INTEGER);
+CREATE TABLE IF NOT EXISTS skill_events(id INTEGER PRIMARY KEY, ts INTEGER, skill TEXT, credit REAL);
 ";
+
+/// Evidence for one skill.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SkillState {
+    pub ok: f64,
+    pub bad: f64,
+    pub last_ts: i64,
+}
+
+/// What the learner is taken to know, and how much of the text that covers.
+pub struct Coverage {
+    pub known: usize,
+    pub total: usize,
+    /// Share of running words in the corpus whose lemma is known.
+    pub of_text: f64,
+}
 
 impl Store {
     pub fn open() -> Result<Store> {
@@ -125,6 +143,11 @@ impl Store {
         }
         let db = if user.as_os_str() == ":memory:" { Connection::open_in_memory()? } else { Connection::open(user)? };
         db.execute_batch(USER_SCHEMA)?;
+        // Added after the first release: what a drill or passage attempt was about.
+        let has_tag = db.prepare("SELECT 1 FROM pragma_table_info('attempts') WHERE name='tag'")?.exists([])?;
+        if !has_tag {
+            db.execute_batch("ALTER TABLE attempts ADD COLUMN tag TEXT")?;
+        }
         db.execute("ATTACH DATABASE ?1 AS c", params![corpus.to_string_lossy()]).context("attaching corpus")?;
         Ok(Store { db })
     }
@@ -318,16 +341,98 @@ impl Store {
 
     // ---- learner state ----
 
-    pub fn skill_states(&self) -> HashMap<String, (f64, f64)> {
+    pub fn skill_states(&self) -> HashMap<String, SkillState> {
         let mut out = HashMap::new();
-        if let Ok(mut st) = self.db.prepare("SELECT skill, ok, bad FROM skill_state") {
-            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))) {
+        if let Ok(mut st) = self.db.prepare("SELECT skill, ok, bad, last_ts FROM skill_state") {
+            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, SkillState { ok: r.get(1)?, bad: r.get(2)?, last_ts: r.get(3)? }))) {
                 for r in rows.flatten() {
-                    out.insert(r.0, (r.1, r.2));
+                    out.insert(r.0, r.1);
                 }
             }
         }
         out
+    }
+
+    // ---- vocabulary ----
+
+    /// How far down the frequency list words are assumed known at a given level.
+    pub fn assumed_rank(level: f64) -> i64 {
+        (80.0 + 14.0 * level) as i64
+    }
+
+    /// Lemmas taken as known: names, the commonest words for the learner's level, and words
+    /// translated correctly three times; minus anything recently looked up or missed.
+    pub fn known_lemmas(&self) -> HashSet<String> {
+        let cutoff = Store::assumed_rank(self.ability().unwrap_or(20.0));
+        let mut known = HashSet::new();
+        if let Ok(mut st) = self.db.prepare(
+            "SELECT l.lemma FROM c.lemmas l LEFT JOIN vocab v ON v.lemma = l.lemma
+             WHERE (l.pos IN ('Ne','F-') OR l.rank <= ?1 OR ifnull(v.ok, 0) >= 3)
+               AND l.lemma NOT IN (SELECT lemma FROM lemma_state WHERE box <= 1)",
+        ) {
+            if let Ok(rows) = st.query_map(params![cutoff], |r| r.get::<_, String>(0)) {
+                known.extend(rows.flatten());
+            }
+        }
+        known
+    }
+
+    pub fn coverage(&self) -> Coverage {
+        let known = self.known_lemmas();
+        let (mut total, mut freq_all, mut freq_known, mut n_known) = (0usize, 0f64, 0f64, 0usize);
+        if let Ok(mut st) = self.db.prepare("SELECT lemma, freq FROM c.lemmas") {
+            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))) {
+                for (lemma, f) in rows.flatten() {
+                    total += 1;
+                    freq_all += f;
+                    if known.contains(&lemma) {
+                        n_known += 1;
+                        freq_known += f;
+                    }
+                }
+            }
+        }
+        Coverage { known: n_known, total, of_text: if freq_all > 0.0 { freq_known / freq_all } else { 0.0 } }
+    }
+
+    /// Distinct lemmas of each sentence, for counting unknown words.
+    pub fn sentence_lemmas(&self, ids: &[i64]) -> HashMap<i64, Vec<String>> {
+        let mut out: HashMap<i64, Vec<String>> = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let list = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+            let sql = format!("SELECT DISTINCT sentence_id, lemma FROM c.tokens WHERE sentence_id IN ({list})");
+            if let Ok(mut st) = self.db.prepare(&sql) {
+                if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                    for (id, lemma) in rows.flatten() {
+                        out.entry(id).or_default().push(lemma);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Counted attempts since local midnight in one mode.
+    pub fn done_today(&self, mode: &str) -> i64 {
+        self.db
+            .query_row("SELECT count(*) FROM attempts WHERE mode = ?1 AND ts >= ?2", params![mode, paths::day_start()], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
+    /// Tags (skill ids or contrast names) drilled since local midnight.
+    pub fn drilled_today(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Ok(mut st) = self.db.prepare("SELECT DISTINCT tag FROM attempts WHERE mode IN ('drill','contrast') AND tag IS NOT NULL AND ts >= ?1") {
+            if let Ok(rows) = st.query_map(params![paths::day_start()], |r| r.get::<_, String>(0)) {
+                out.extend(rows.flatten());
+            }
+        }
+        out
+    }
+
+    /// The book most recently read, if any.
+    pub fn last_book(&self) -> Option<i64> {
+        self.pref("last_book").and_then(|v| v.parse().ok())
     }
 
     pub fn counted_attempts(&self) -> i64 {
@@ -366,6 +471,7 @@ impl Store {
 
     pub fn set_bookmark(&self, book_id: i64, sentence_id: i64) -> Result<()> {
         self.db.execute("INSERT OR REPLACE INTO bookmarks VALUES(?1,?2)", params![book_id, sentence_id])?;
+        self.set_pref("last_book", &book_id.to_string())?;
         Ok(())
     }
 }

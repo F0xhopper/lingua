@@ -78,6 +78,23 @@ impl Composed {
     }
 }
 
+/// A comprehension question about a reading passage.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PQuestion {
+    pub question: String,
+    /// 1-based number of the sentence the answer is found in.
+    pub sentence: i64,
+    pub answer: String,
+}
+
+/// The verdict on one answer to a comprehension question.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PResult {
+    /// correct | partial | wrong
+    pub result: String,
+    pub comment: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct FocusPlan {
     pub focus: Vec<String>,
@@ -122,6 +139,59 @@ For each sentence give: the Latin without macrons and with ordinary punctuation;
 const FOCUS_SYSTEM: &str = "You help configure a Latin reading tutor. The learner writes, in their own words, what they want to work on or avoid. Map that onto the tutor's fixed list of grammar skills, given below as 'id: name'. Choose only ids from the list. Put skills they want more practice with in focus and skills they want left out for now in avoid; leave a list empty when nothing applies. If they mention something the list does not cover (specific vocabulary, a book, pronunciation), choose the nearest skills if any are genuinely relevant, and say plainly in the reply what the tutor cannot target. The reply is one or two sentences confirming what you set, naming the skills in plain words.";
 
 const ASK_SYSTEM: &str = "You are a Latin tutor answering one question from an adult learner about a sentence they have just translated in a terminal tutor. You are given the sentence, a word-by-word analysis from a treebank, a reference translation, their translation and their question. Answer the question directly in plain prose, at most about 120 words, with no markdown, headings or bullet points. Refer to the Latin words themselves and explain forms by naming them and saying why they mean what they mean. If the question rests on a misunderstanding, correct it kindly and briefly.";
+
+const QUESTIONS_SYSTEM: &str = "You write reading-comprehension questions for an adult learning to read ecclesiastical Latin. They have just read a short passage of consecutive Latin sentences in a terminal tutor, with the Latin still in front of them, and will answer in English. The questions decide which sentences they understood: a sentence whose question they answer wrongly is given back to them to translate in full.
+
+Write the questions in English. Each question targets one numbered sentence and must be answerable only by actually reading that sentence's Latin: ask about a concrete detail as the Latin words it (who does what to whom, when, where, why, with what, what someone is told to do), and choose details that turn on the grammar or a less common word, not on the gist. The learner often knows these stories well in English, so avoid anything that general knowledge of the Bible would answer, and prefer details where the Latin wording is specific. Do not quote Latin words in the question and do not give the answer away. Each question should have a short, definite answer.
+
+Spread the questions over different sentences, favouring the harder ones. Skip sentences that are too thin to ask about. For each question give the sentence number and a brief model answer.";
+
+const CHECK_SYSTEM: &str = "You are checking a learner's answers to reading-comprehension questions about a short Latin passage they have just read. For each question you have the sentence it targets, the model answer and the learner's answer in English. Decide whether the learner understood the Latin of that sentence as far as the question tests it.
+
+'correct': the answer shows they read the detail correctly, in any wording; extra correct detail is fine and spelling does not matter. 'partial': on the right track but missing or blurring the key detail. 'wrong': a different meaning, a guess from general knowledge that does not match what this Latin says, or no answer. Be fair but not generous: a wrong verdict sends the sentence back to be translated, which is the right outcome whenever the detail was missed.
+
+For each answer give a comment of one sentence. When it is not fully correct, say what the Latin actually says and name the word or form that carries it. Return the verdicts in the same order as the questions.";
+
+const TAGS_SYSTEM: &str = "You are auditing the grammar tags of a Latin reading tutor. For each numbered sentence you are given the Latin and a word-by-word analysis from a hand-annotated treebank (lemma and morphology are reliable). Decide independently which of the listed features the sentence contains, applying each definition exactly as written, and return the ids that apply for each sentence. Do not guess beyond the definitions: when a feature's definition is not met, leave it out, and when it is met, include it even if it is a minor part of the sentence. Return one entry per sentence, in order.";
+
+/// Exact criteria for each tagged skill, used when auditing the tagging rules.
+const TAG_CRITERIA: &[(&str, &str)] = &[
+    ("case.gen", "a noun, adjective, pronoun, numeral or participle in the genitive"),
+    ("case.dat", "a noun, adjective, pronoun, numeral or participle in the dative"),
+    ("case.abl", "a noun, adjective, pronoun, numeral or participle in the ablative, with or without a preposition"),
+    ("case.voc", "a noun or adjective in the vocative"),
+    ("tense.imperfect", "a finite verb (indicative or subjunctive) in the imperfect"),
+    ("tense.future", "a finite verb in the future"),
+    ("tense.perfect", "a finite verb in the perfect, including the two-word perfect of participle + present of sum (factus est, locutus est)"),
+    ("tense.pluperfect", "a finite verb in the pluperfect, including participle + imperfect of sum (missus erat)"),
+    ("tense.futperf", "a finite verb in the future perfect, including participle + future of sum"),
+    ("mood.subjunctive", "any verb in the subjunctive, including a two-word form whose auxiliary is subjunctive (factus esset)"),
+    ("mood.imperative", "any verb in the imperative"),
+    ("mood.infinitive", "any infinitive"),
+    ("mood.participle", "any participle, including one that is part of a two-word verb form"),
+    ("form.gerund", "a gerund"),
+    ("form.gerundive", "a gerundive"),
+    ("form.supine", "a supine"),
+    ("voice.passive", "a verb that is passive in form and meaning, from a verb that is not deponent: a one-word finite passive or passive infinitive, or a two-word passive of participle + sum (dictum est); a participle on its own does not count"),
+    ("verb.deponent", "any form of a deponent verb, or the perfect of a semi-deponent (ausus est, gavisus est)"),
+    ("syn.perf_passive", "a perfect passive participle of a non-deponent verb combined with a form of sum to make a passive verb form (missus est, facta sunt, clausae essent)"),
+    ("adj.comparative", "an adjective or adverb in the comparative degree"),
+    ("adj.superlative", "an adjective or adverb in the superlative degree"),
+    ("pron.relative", "a relative pronoun (qui, quae, quod), including a connecting relative"),
+    ("pron.demonstrative", "a demonstrative: hic, ille, iste, idem, talis, or ipse used to point at something (is does not count)"),
+    ("pron.reflexive", "the reflexive pronoun se/sui/sibi or the reflexive possessive suus"),
+    ("pron.interrogative", "an interrogative pronoun or interrogative adverb (quis, quid, ubi, quomodo, quare, unde, numquid, nonne)"),
+    ("syn.abl_absolute", "an ablative absolute: a participle in the ablative with its own subject in the ablative, standing apart from the main clause"),
+    ("syn.aci", "an accusative and infinitive: an infinitive with its own subject in the accusative"),
+    ("syn.quod_statement", "quia, quod or quoniam meaning 'that', introducing the content of what is said, known, seen or believed"),
+    ("syn.ut_purpose", "ut with a subjunctive verb as an adverbial clause of purpose or of result (including ita ... ut, sic ... ut)"),
+    ("syn.ut_noun", "ut with a subjunctive verb as the object or complement of a verb of asking, commanding, bringing about or happening"),
+    ("syn.ne_clause", "ne with a subjunctive verb: a subordinate clause of negative purpose, negative request or fearing, or a main-clause prohibition (ne timueritis)"),
+    ("syn.cum_clause", "the conjunction cum with a subjunctive verb"),
+    ("syn.conditional", "a clause introduced by si or nisi"),
+    ("syn.temporal", "a time clause introduced by dum, donec, postquam, priusquam, antequam, or by the conjunction cum with an indicative verb"),
+    ("syn.indirect_question", "an indirect question: an interrogative word introducing a clause with a subjunctive verb that depends on a verb of asking, knowing, saying or the like"),
+];
 
 const GLOSS_SYSTEM: &str = "Give a short dictionary gloss, in English, for a Latin lemma as used in the Vulgate New Testament: at most eight words, the one or two commonest senses, verbs as 'to ...'. Answer with the gloss alone.";
 
@@ -225,6 +295,9 @@ impl Ai {
                 .filter_map(|b| b["text"].as_str())
                 .collect::<Vec<_>>()
                 .join("");
+            if std::env::var("INTERPRES_DEBUG").is_ok() {
+                eprintln!("--- reply (stop_reason {}, model {}, usage {}) ---\n{out}\n---", v["stop_reason"], v["model"], v["usage"]);
+            }
             if out.is_empty() {
                 bail!("The model returned an empty reply.");
             }
@@ -240,13 +313,10 @@ impl Ai {
             "type": "object",
             "additionalProperties": false,
             "required": ["score", "verdict", "skill_results", "errors", "missed_lemmas", "feedback", "good_translation", "from_memory_suspected"],
+            // Property order is the order the model writes in: the translation and the errors come
+            // first so that the verdict and score follow from them.
             "properties": {
-                "score": {"type": "integer", "description": "0 to 100"},
-                "verdict": {"type": "string", "enum": ["correct", "minor_errors", "major_errors", "wrong"]},
-                "skill_results": {"type": "array", "items": {
-                    "type": "object", "additionalProperties": false, "required": ["skill", "result"],
-                    "properties": {"skill": skill_item, "result": {"type": "string", "enum": ["correct", "partial", "wrong", "not_evidenced"]}}
-                }},
+                "good_translation": {"type": "string"},
                 "errors": {"type": "array", "items": {
                     "type": "object", "additionalProperties": false,
                     "required": ["token_indices", "latin", "learner_wrote", "should_be", "explanation", "kind"],
@@ -260,9 +330,14 @@ impl Ai {
                     }
                 }},
                 "missed_lemmas": {"type": "array", "items": {"type": "string"}},
+                "skill_results": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": false, "required": ["skill", "result"],
+                    "properties": {"skill": skill_item, "result": {"type": "string", "enum": ["correct", "partial", "wrong", "not_evidenced"]}}
+                }},
+                "from_memory_suspected": {"type": "boolean"},
                 "feedback": {"type": "string"},
-                "good_translation": {"type": "string"},
-                "from_memory_suspected": {"type": "boolean"}
+                "verdict": {"type": "string", "enum": ["correct", "minor_errors", "major_errors", "wrong"]},
+                "score": {"type": "integer", "description": "0 to 100"}
             }
         });
         let mut user = describe_exercise(ex);
@@ -278,10 +353,19 @@ impl Ai {
             user.push_str("<note>This is a composed practice sentence, and the reference translation is the composer's own.</note>\n");
         }
         user.push_str(&format!("<learner_translation>{answer}</learner_translation>"));
-        let text = self.call(GRADER_SYSTEM, &user, Some(schema), &self.effort, 16000)?;
-        let mut g: Grade = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the grade: {e}"))?;
-        g.score = g.score.clamp(0, 100);
-        Ok(g)
+        // Now and then a reply comes back as a well-formed but empty grade (score 0, no feedback,
+        // no skill results). Recording that would wrongly mark the learner down, so it is
+        // rejected and asked for once more.
+        for _ in 0..2 {
+            let text = self.call(GRADER_SYSTEM, &user, Some(schema.clone()), &self.effort, 16000)?;
+            let mut g: Grade = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the grade: {e}"))?;
+            g.score = g.score.clamp(0, 100);
+            let hollow = g.feedback.trim().is_empty() || (g.skill_results.is_empty() && !ex.skills.is_empty());
+            if !hollow {
+                return Ok(g);
+            }
+        }
+        bail!("The grader returned an empty grade twice.")
     }
 
     pub fn compose(&self, topic: &str, ability: f64, focus: &[String], avoid: &[String], vocab: &[String], n: usize) -> Result<Vec<Composed>> {
@@ -346,6 +430,105 @@ impl Ai {
     pub fn ask(&self, ex: &Exercise, answer: &str, question: &str) -> Result<String> {
         let user = format!("{}<learner_translation>{answer}</learner_translation>\n<question>{question}</question>", describe_exercise(ex));
         self.call(ASK_SYSTEM, &user, None, "low", 4000).map(|s| s.trim().to_string())
+    }
+
+    fn describe_passage(sents: &[Exercise]) -> String {
+        let mut s = String::from("<passage>\n");
+        for (i, ex) in sents.iter().enumerate() {
+            s.push_str(&format!("<sentence n=\"{}\" source=\"{}\">\n{}\n", i + 1, ex.citation, ex.text));
+            for w in &ex.words {
+                s.push_str(&format!("  {} | lemma {} | {} | {}\n", w.form, w.lemma, w.parse, w.gloss));
+            }
+            s.push_str(&format!("  reference for the verse: {}\n</sentence>\n", ex.reference));
+        }
+        s.push_str("</passage>\n");
+        s
+    }
+
+    /// Comprehension questions on a passage, each tied to one sentence.
+    pub fn passage_questions(&self, sents: &[Exercise], n: usize) -> Result<Vec<PQuestion>> {
+        let schema = json!({
+            "type": "object", "additionalProperties": false, "required": ["questions"],
+            "properties": {"questions": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["question", "sentence", "answer"],
+                "properties": {"question": {"type": "string"}, "sentence": {"type": "integer"}, "answer": {"type": "string"}}
+            }}}
+        });
+        let user = format!("{}<request>Write {n} questions, each on a different sentence.</request>", Self::describe_passage(sents));
+        let text = self.call(QUESTIONS_SYSTEM, &user, Some(schema), "medium", 8000)?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the questions: {e}"))?;
+        let mut qs: Vec<PQuestion> = serde_json::from_value(v["questions"].clone()).map_err(|e| anyhow!("Could not read the questions: {e}"))?;
+        qs.retain(|q| q.sentence >= 1 && q.sentence as usize <= sents.len() && !q.question.trim().is_empty());
+        qs.truncate(n);
+        if qs.is_empty() {
+            bail!("No questions were written.");
+        }
+        Ok(qs)
+    }
+
+    /// Judge the learner's answers to passage questions, in order.
+    pub fn check_answers(&self, sents: &[Exercise], qs: &[PQuestion], answers: &[String]) -> Result<Vec<PResult>> {
+        let schema = json!({
+            "type": "object", "additionalProperties": false, "required": ["results"],
+            "properties": {"results": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["comment", "result"],
+                "properties": {"comment": {"type": "string"}, "result": {"type": "string", "enum": ["correct", "partial", "wrong"]}}
+            }}}
+        });
+        let mut user = Self::describe_passage(sents);
+        user.push_str("<questions>\n");
+        for (i, q) in qs.iter().enumerate() {
+            user.push_str(&format!(
+                "<question n=\"{}\" sentence=\"{}\">\n{}\nModel answer: {}\nLearner's answer: {}\n</question>\n",
+                i + 1,
+                q.sentence,
+                q.question,
+                q.answer,
+                answers.get(i).map(String::as_str).unwrap_or("")
+            ));
+        }
+        user.push_str("</questions>");
+        let text = self.call(CHECK_SYSTEM, &user, Some(schema), "medium", 8000)?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the verdicts: {e}"))?;
+        let res: Vec<PResult> = serde_json::from_value(v["results"].clone()).map_err(|e| anyhow!("Could not read the verdicts: {e}"))?;
+        if res.len() != qs.len() {
+            bail!("The checker returned {} verdicts for {} questions.", res.len(), qs.len());
+        }
+        Ok(res)
+    }
+
+    /// Independent judgement of which tagged skills each sentence contains, for auditing the rules.
+    pub fn judge_tags(&self, sents: &[Exercise]) -> Result<Vec<Vec<String>>> {
+        let ids: Vec<&str> = TAG_CRITERIA.iter().map(|c| c.0).collect();
+        let schema = json!({
+            "type": "object", "additionalProperties": false, "required": ["sentences"],
+            "properties": {"sentences": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["n", "features"],
+                "properties": {"n": {"type": "integer"}, "features": {"type": "array", "items": {"type": "string", "enum": ids}}}
+            }}}
+        });
+        let mut user = String::from("<features>\n");
+        for (id, crit) in TAG_CRITERIA {
+            user.push_str(&format!("{id}: {crit}\n"));
+        }
+        user.push_str("</features>\n");
+        for (i, ex) in sents.iter().enumerate() {
+            user.push_str(&format!("<sentence n=\"{}\">\n{}\n", i + 1, ex.text));
+            for w in &ex.words {
+                user.push_str(&format!("  {} | lemma {} | {}\n", w.form, w.lemma, w.parse));
+            }
+            user.push_str("</sentence>\n");
+        }
+        let text = self.call(TAGS_SYSTEM, &user, Some(schema), "medium", 16000)?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the tag audit: {e}"))?;
+        let mut out = vec![Vec::new(); sents.len()];
+        for item in v["sentences"].as_array().into_iter().flatten() {
+            let n = item["n"].as_i64().unwrap_or(0);
+            if n >= 1 && (n as usize) <= sents.len() {
+                out[n as usize - 1] = item["features"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect();
+            }
+        }
+        Ok(out)
     }
 
     pub fn gloss(&self, lemma: &str, parse: &str) -> Result<String> {

@@ -1,7 +1,7 @@
 # The Lingua API on Fly.io. Secrets (DATABASE_URL, ANTHROPIC_API_KEY, ALLOWED_EMAILS) are
 # set with `fly secrets set`, never here.
 app = "lingua-tutor-api"
-primary_region = "dub"
+primary_region = "lhr"
 
 [env]
   PORT = "8080"

@@ -257,6 +257,24 @@ pub fn pg_pool(url: &str, ca_cert: Option<&Path>, insecure: bool, size: u32) -> 
     }
     let connector = postgres_native_tls::MakeTlsConnector::new(tls.build()?);
     let config: postgres::Config = url.parse().context("DATABASE_URL is not a valid Postgres connection string")?;
+    // One direct attempt first: the pool only reports that it timed out, which hides whether
+    // the address, the certificate or the password was wrong. The error names no secrets.
+    if let Err(e) = config.connect(connector.clone()) {
+        let host = config.get_hosts().first().map(|h| format!("{h:?}")).unwrap_or_default();
+        let detail = match e.as_db_error() {
+            Some(db) => format!("{} ({})", db.message(), db.code().code()),
+            None => {
+                let mut s = e.to_string();
+                let mut src = std::error::Error::source(&e);
+                while let Some(inner) = src {
+                    s = format!("{s}: {inner}");
+                    src = inner.source();
+                }
+                s
+            }
+        };
+        anyhow::bail!("could not reach Postgres at {host} as user {:?}: {detail}", config.get_user().unwrap_or(""));
+    }
     let manager = r2d2_postgres::PostgresConnectionManager::new(config, connector);
     r2d2::Pool::builder()
         .max_size(size)

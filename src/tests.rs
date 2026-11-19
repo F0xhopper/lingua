@@ -14,8 +14,11 @@ use std::path::Path;
 
 fn app() -> Option<App> {
     if !paths::corpus_db().exists() {
-        eprintln!("corpus not built; skipping");
-        return None;
+        if std::env::var("LINGUA_SKIP_CORPUS_TESTS").is_ok() {
+            eprintln!("corpus not built; skipping (LINGUA_SKIP_CORPUS_TESTS is set)");
+            return None;
+        }
+        panic!("No corpus at {}. Run `cargo run -- build-corpus` first, or set LINGUA_SKIP_CORPUS_TESTS=1 to skip these tests.", paths::corpus_db().display());
     }
     let store = Store::open_at(&paths::corpus_db(), Path::new(":memory:")).unwrap();
     let cfg = Config { api_key: None, ..Config::default() };
@@ -150,7 +153,7 @@ fn level_rises_with_success_and_falls_with_failure() {
         on(&mut a);
     }
     assert!(a.ability() < up - 5.0, "level should fall after giving up: {up} -> {}", a.ability());
-    assert!(!a.store.db.query_row("SELECT count(*) FROM review", [], |r| r.get::<_, i64>(0)).map(|n| n == 0).unwrap(), "failures are queued for review");
+    assert!(!(a.store.scalar("SELECT count(*) FROM review WHERE user_id=?1", vec![]) == 0), "failures are queued for review");
 }
 
 #[test]
@@ -189,7 +192,7 @@ fn graded_answer_updates_skills_and_shows_errors() {
     if let Some(first) = skills.first() {
         assert!(states[first].bad > 0.0, "wrong skill recorded as failure");
     }
-    assert_eq!(a.store.db.query_row("SELECT count(*) FROM lemma_state WHERE lemma=?1", [&lemma], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(a.store.scalar("SELECT count(*) FROM lemma_state WHERE user_id=?1 AND lemma=?2", crate::vals![&lemma]), 1);
     // Good score with probe_rate 1 leads to a quick check.
     key(&mut a, KeyCode::Enter);
     assert_eq!(phase(&a), Phase::Probe);
@@ -197,7 +200,7 @@ fn graded_answer_updates_skills_and_shows_errors() {
     key(&mut a, KeyCode::Char('1'));
     assert_eq!(phase(&a), Phase::ProbeDone);
     show("probe answered", &a);
-    assert_eq!(a.store.db.query_row("SELECT count(*) FROM probes", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(a.store.scalar("SELECT count(*) FROM probes WHERE user_id=?1", vec![]), 1);
     key(&mut a, KeyCode::Enter);
     assert_eq!(phase(&a), Phase::Answering);
 }
@@ -383,7 +386,7 @@ fn fresh_plan_points_at_practice_then_reading() {
 fn words_become_known_after_three_successes_and_unknown_after_a_lookup() {
     let Some(mut a) = fresh() else { return };
     // A lemma well outside the assumed range for level 20.
-    let lemma: String = a.store.db.query_row("SELECT lemma FROM c.lemmas WHERE rank = 900", [], |r| r.get(0)).unwrap();
+    let lemma: String = a.store.corpus.query_row("SELECT lemma FROM lemmas WHERE rank = 900", [], |r| r.get(0)).unwrap();
     assert!(!a.store.known_lemmas().contains(&lemma));
     for _ in 0..3 {
         crate::learner::credit_lemma(&a.store, &lemma, 1.0).unwrap();
@@ -506,7 +509,7 @@ fn contrast_drill_mixes_both_kinds_and_asks_which_first() {
     assert_eq!(phase(&a), Phase::Answering);
     assert_eq!(a.session.as_ref().unwrap().note.as_ref().map(|n| n.0), Some(true));
     show("after spot", &a);
-    assert_eq!(a.store.db.query_row("SELECT count(*) FROM probes WHERE correct=1", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(a.store.scalar("SELECT count(*) FROM probes WHERE user_id=?1 AND correct=1", vec![]), 1);
     // The attempt is stored under the contrast's name, so the plan knows it was drilled today.
     typed(&mut a, "x");
     key(&mut a, KeyCode::Enter);
@@ -627,7 +630,7 @@ fn live_compose_focus_ask_and_gloss() {
     println!("focus {:?} avoid {:?}\n  {}", plan.focus, plan.avoid, plan.reply);
     assert!(plan.focus.iter().any(|s| s == "tense.imperfect"));
     assert!(plan.avoid.iter().any(|s| s == "form.gerundive"));
-    let id: i64 = a.store.db.query_row("SELECT id FROM c.sentences WHERE text = 'quo audito dixerunt illi'", [], |r| r.get(0)).unwrap();
+    let id: i64 = a.store.corpus.query_row("SELECT id FROM sentences WHERE text = 'quo audito dixerunt illi'", [], |r| r.get(0)).unwrap();
     let ex = a.store.load(crate::store::Source::Vulgate, id).unwrap();
     let ans = ai.ask(&ex, "when they heard this they said", "why is audito ablative?").unwrap();
     println!("ask: {ans}");

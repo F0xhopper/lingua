@@ -1,0 +1,11 @@
+target
+web
+eval
+.git
+*.db
+.env
+.env.*
+supabase/.temp
+supabase/.branches
+supabase/migrations
+supabase/config.toml

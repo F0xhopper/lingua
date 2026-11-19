@@ -1,22 +1,38 @@
 [package]
-name = "interpres"
+name = "lingua"
 version = "0.1.0"
 edition = "2021"
-description = "Adaptive Latin translation tutor for the terminal, built on the Vulgate New Testament"
+description = "Lingua: an adaptive Latin reading tutor built on the Vulgate New Testament, for the web and the terminal"
 license = "MIT"
 
 [dependencies]
 anyhow = "1"
+axum = "0.8"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+jsonwebtoken = "9"
+native-tls = "0.2"
+postgres = { version = "0.19", features = ["with-uuid-1"] }
+postgres-native-tls = "0.5"
 quick-xml = "0.42"
+r2d2 = "0.8"
+r2d2_postgres = "0.18"
 rand = "0.8"
 ratatui = "0.30"
+rs-fsrs = "1.2"
 rusqlite = { version = "0.42", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "signal", "time"] }
+tokio-stream = "0.1"
 toml = "0.8"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
 ureq = { version = "3", features = ["json"] }
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [profile.release]
 opt-level = 3
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

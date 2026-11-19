@@ -101,7 +101,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     let a = app.ability();
-    let mut spans = vec![Span::styled(" interpres ", Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD))];
+    let mut spans = vec![Span::styled(" lingua ", Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD))];
     if app.store.ability().is_some() {
         spans.push(Span::raw(format!("  Level {:.0} ", a)));
         spans.push(Span::styled(learner::level_label(a), dim()));
@@ -351,15 +351,7 @@ fn draw_skills(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
 fn draw_stats(f: &mut Frame, app: &App, area: Rect) -> Line<'static> {
     let [top, rest] = Layout::vertical([Constraint::Length(7), Constraint::Min(3)]).areas(area);
     let a = app.ability();
-    let recent: Vec<f64> = {
-        let mut v = Vec::new();
-        if let Ok(mut st) = app.store.db.prepare("SELECT score FROM attempts WHERE counted=1 ORDER BY id DESC LIMIT 20") {
-            if let Ok(rows) = st.query_map([], |r| r.get::<_, f64>(0)) {
-                v.extend(rows.flatten());
-            }
-        }
-        v
-    };
+    let recent: Vec<f64> = app.store.recent_scores(20);
     let avg = if recent.is_empty() { 0.0 } else { recent.iter().sum::<f64>() / recent.len() as f64 };
     let filled = (a / 100.0 * 40.0).round() as usize;
     let summary = vec![

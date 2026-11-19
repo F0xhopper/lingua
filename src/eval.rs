@@ -55,8 +55,8 @@ pub fn run(path: &str) -> Result<()> {
     let mut exercises = Vec::new();
     for c in &cases {
         let id: i64 = store
-            .db
-            .query_row("SELECT id FROM c.sentences WHERE text = ?1 LIMIT 1", rusqlite::params![c.latin], |r| r.get(0))
+            .corpus
+            .query_row("SELECT id FROM sentences WHERE text = ?1 LIMIT 1", rusqlite::params![c.latin], |r| r.get(0))
             .with_context(|| format!("case '{}': sentence not found in corpus", c.name))?;
         exercises.push(store.load(Source::Vulgate, id)?);
     }
@@ -118,7 +118,7 @@ pub fn check_tags(n: usize, report: &str) -> Result<()> {
     let store = Store::open()?;
     let mut ids: Vec<i64> = Vec::new();
     {
-        let mut st = store.db.prepare("SELECT id FROM c.sentences WHERE n_tokens BETWEEN 4 AND 30 ORDER BY random() LIMIT ?1")?;
+        let mut st = store.corpus.prepare("SELECT id FROM sentences WHERE n_tokens BETWEEN 4 AND 30 ORDER BY random() LIMIT ?1")?;
         ids.extend(st.query_map(rusqlite::params![n as i64], |r| r.get::<_, i64>(0))?.flatten());
     }
     let sents: Vec<crate::store::Exercise> = ids.iter().filter_map(|i| store.load(Source::Vulgate, *i).ok()).collect();

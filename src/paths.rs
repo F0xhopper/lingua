@@ -7,11 +7,22 @@ fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
 
-/// Data directory. Override with `INTERPRES_DATA`.
+/// Data directory. Override with `LINGUA_DATA`. A directory left by the earlier name
+/// (interpres) is used when no new one exists, so nothing has to be rebuilt.
 pub fn data_dir() -> PathBuf {
-    match std::env::var("INTERPRES_DATA") {
-        Ok(p) if !p.is_empty() => PathBuf::from(p),
-        _ => home().join(".local/share/interpres"),
+    for var in ["LINGUA_DATA", "INTERPRES_DATA"] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.is_empty() {
+                return PathBuf::from(p);
+            }
+        }
+    }
+    let new = home().join(".local/share/lingua");
+    let old = home().join(".local/share/interpres");
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
     }
 }
 
@@ -28,7 +39,13 @@ pub fn user_db() -> PathBuf {
 }
 
 pub fn config_file() -> PathBuf {
-    home().join(".config/interpres/config.toml")
+    let new = home().join(".config/lingua/config.toml");
+    let old = home().join(".config/interpres/config.toml");
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
 }
 
 pub fn now() -> i64 {

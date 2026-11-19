@@ -19,6 +19,7 @@ const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 pub struct Ai {
     key: String,
     pub model: String,
+    pub tutor_model: String,
     effort: String,
     agent: ureq::Agent,
 }
@@ -79,7 +80,7 @@ impl Composed {
 }
 
 /// A comprehension question about a reading passage.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PQuestion {
     pub question: String,
     /// 1-based number of the sentence the answer is found in.
@@ -88,7 +89,7 @@ pub struct PQuestion {
 }
 
 /// The verdict on one answer to a comprehension question.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PResult {
     /// correct | partial | wrong
     pub result: String,
@@ -102,7 +103,7 @@ pub struct FocusPlan {
     pub reply: String,
 }
 
-const GRADER_SYSTEM: &str = "You are grading a learner's English translation of one Latin sentence, inside a terminal tutor for a self-taught adult who is learning to read ecclesiastical Latin. Your grading drives an adaptive learner model, so accuracy matters more than encouragement: a mistake you miss teaches the system that the learner has mastered something they have not, and a correct rendering you mark wrong sends them back over ground they know.
+const GRADER_SYSTEM: &str = "You are grading a learner's English translation of one Latin sentence, inside a tutor for a self-taught adult who is learning to read ecclesiastical Latin. Your grading drives an adaptive learner model, so accuracy matters more than encouragement: a mistake you miss teaches the system that the learner has mastered something they have not, and a correct rendering you mark wrong sends them back over ground they know.
 
 You are given the Latin sentence, a word-by-word analysis from a hand-annotated treebank (trust it for lemma and morphology), a reference translation, the grammar skills this sentence exercises, any hints the learner used, and the learner's translation.
 
@@ -124,7 +125,7 @@ good_translation: a clear, fairly literal modern English translation of exactly 
 
 from_memory_suspected: true only when the learner's wording follows a familiar English Bible version in a place where the Latin says something different, or includes material from the verse that is not in this sentence, which suggests recall of the English rather than reading of the Latin.";
 
-const COMPOSER_SYSTEM: &str = "You compose short Latin practice sentences for an adult learning to read ecclesiastical Latin with a terminal tutor. The learner translates each sentence into English and is graded on it, so every sentence must be correct, natural Latin with one clear meaning.
+const COMPOSER_SYSTEM: &str = "You compose short Latin practice sentences for an adult learning to read ecclesiastical Latin with a tutor. The learner translates each sentence into English and is graded on it, so every sentence must be correct, natural Latin with one clear meaning.
 
 Style. Write in the plain register of the Vulgate and the liturgy: simple clauses, familiar connectives (et, autem, enim, sed), verb often late but not rigidly so. These are original practice sentences, not Scripture: do not quote or closely paraphrase biblical verses, and do not put invented words into the mouth of Christ or present them as Scripture. Everyday, historical, monastic, natural-world or narrative subjects are all fine; follow the learner's requested topic when one is given, and when it is not, choose varied subjects yourself.
 
@@ -138,9 +139,9 @@ For each sentence give: the Latin without macrons and with ordinary punctuation;
 
 const FOCUS_SYSTEM: &str = "You help configure a Latin reading tutor. The learner writes, in their own words, what they want to work on or avoid. Map that onto the tutor's fixed list of grammar skills, given below as 'id: name'. Choose only ids from the list. Put skills they want more practice with in focus and skills they want left out for now in avoid; leave a list empty when nothing applies. If they mention something the list does not cover (specific vocabulary, a book, pronunciation), choose the nearest skills if any are genuinely relevant, and say plainly in the reply what the tutor cannot target. The reply is one or two sentences confirming what you set, naming the skills in plain words.";
 
-const ASK_SYSTEM: &str = "You are a Latin tutor answering one question from an adult learner about a sentence they have just translated in a terminal tutor. You are given the sentence, a word-by-word analysis from a treebank, a reference translation, their translation and their question. Answer the question directly in plain prose, at most about 120 words, with no markdown, headings or bullet points. Refer to the Latin words themselves and explain forms by naming them and saying why they mean what they mean. If the question rests on a misunderstanding, correct it kindly and briefly.";
+const ASK_SYSTEM: &str = "You are a Latin tutor answering one question from an adult learner about a sentence they have just translated in a tutor. You are given the sentence, a word-by-word analysis from a treebank, a reference translation, their translation and their question. Answer the question directly in plain prose, at most about 120 words, with no markdown, headings or bullet points. Refer to the Latin words themselves and explain forms by naming them and saying why they mean what they mean. If the question rests on a misunderstanding, correct it kindly and briefly.";
 
-const QUESTIONS_SYSTEM: &str = "You write reading-comprehension questions for an adult learning to read ecclesiastical Latin. They have just read a short passage of consecutive Latin sentences in a terminal tutor, with the Latin still in front of them, and will answer in English. The questions decide which sentences they understood: a sentence whose question they answer wrongly is given back to them to translate in full.
+const QUESTIONS_SYSTEM: &str = "You write reading-comprehension questions for an adult learning to read ecclesiastical Latin. They have just read a short passage of consecutive Latin sentences in a tutor, with the Latin still in front of them, and will answer in English. The questions decide which sentences they understood: a sentence whose question they answer wrongly is given back to them to translate in full.
 
 Write the questions in English. Each question targets one numbered sentence and must be answerable only by actually reading that sentence's Latin: ask about a concrete detail as the Latin words it (who does what to whom, when, where, why, with what, what someone is told to do), and choose details that turn on the grammar or a less common word, not on the gist. The learner often knows these stories well in English, so avoid anything that general knowledge of the Bible would answer, and prefer details where the Latin wording is specific. Do not quote Latin words in the question and do not give the answer away. Each question should have a short, definite answer.
 
@@ -218,16 +219,81 @@ impl Ai {
         let key = cfg.api_key.clone()?;
         let agent: ureq::Agent =
             ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(180))).build().into();
-        Some(Ai { key, model: cfg.model.clone(), effort: cfg.effort.clone(), agent })
+        Some(Ai { key, model: cfg.model.clone(), tutor_model: cfg.tutor_model.clone(), effort: cfg.effort.clone(), agent })
     }
 
     /// One Messages API request. Returns the concatenated text of the reply.
     fn call(&self, system: &str, user: &str, schema: Option<Value>, effort: &str, max_tokens: u32) -> Result<String> {
+        self.send(&self.model, system, json!([{"role": "user", "content": user}]), schema, effort, max_tokens)
+    }
+
+    /// A conversation with the tutor (alternating (role, text) turns ending with the
+    /// learner's), streamed: `on_text` is given each piece of the answer as it
+    /// arrives and returns false to stop (the learner cancelled). Returns the whole answer.
+    pub fn converse_stream(&self, system: &str, turns: &[(String, String)], mut on_text: impl FnMut(&str) -> bool) -> Result<String> {
+        use std::io::BufRead;
+        let messages: Vec<Value> = turns.iter().map(|(role, text)| json!({"role": role, "content": text})).collect();
+        let model = &self.tutor_model;
         let mut body = json!({
-            "model": self.model,
+            "model": model,
+            "max_tokens": 4000,
+            "stream": true,
+            "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            "messages": messages,
+            "output_config": {"effort": "low"},
+        });
+        let fallback = ["claude-opus-5", "claude-fable-5", "claude-sonnet-5-5"].iter().any(|p| model.starts_with(p));
+        if fallback {
+            body["fallbacks"] = json!("default");
+        }
+        let mut req = self.agent.post(API_URL).header("x-api-key", &self.key).header("anthropic-version", API_VERSION).header("content-type", "application/json");
+        if fallback {
+            req = req.header("anthropic-beta", FALLBACK_BETA);
+        }
+        let mut resp = req.send_json(&body).map_err(|e| anyhow!("Could not reach the Claude API: {e}"))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            let text = resp.body_mut().read_to_string().unwrap_or_default();
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let msg = v["error"]["message"].as_str().unwrap_or("no details");
+            bail!("Claude API error {status}: {msg}");
+        }
+        let mut out = String::new();
+        let reader = std::io::BufReader::new(resp.body_mut().as_reader());
+        for line in reader.lines() {
+            let line = line.map_err(|e| anyhow!("The reply was interrupted: {e}"))?;
+            let Some(data) = line.strip_prefix("data:") else { continue };
+            let v: Value = serde_json::from_str(data.trim()).unwrap_or(Value::Null);
+            match v["type"].as_str() {
+                Some("content_block_delta") if v["delta"]["type"] == "text_delta" => {
+                    let piece = v["delta"]["text"].as_str().unwrap_or("");
+                    out.push_str(piece);
+                    if !on_text(piece) {
+                        break;
+                    }
+                }
+                Some("message_delta") => match v["delta"]["stop_reason"].as_str() {
+                    Some("refusal") => bail!("The model declined this request."),
+                    Some("max_tokens") => bail!("The reply was cut off before it finished."),
+                    _ => {}
+                },
+                Some("error") => bail!("Claude API error: {}", v["error"]["message"].as_str().unwrap_or("no details")),
+                _ => {}
+            }
+        }
+        let out = out.trim().to_string();
+        if out.is_empty() {
+            bail!("The model returned an empty reply.");
+        }
+        Ok(out)
+    }
+
+    fn send(&self, model: &str, system: &str, messages: Value, schema: Option<Value>, effort: &str, max_tokens: u32) -> Result<String> {
+        let mut body = json!({
+            "model": model,
             "max_tokens": max_tokens,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-            "messages": [{"role": "user", "content": user}],
+            "messages": messages,
         });
         let mut output_config = serde_json::Map::new();
         if !effort.is_empty() {
@@ -240,7 +306,7 @@ impl Ai {
             body["output_config"] = Value::Object(output_config);
         }
         // Models with safety classifiers can decline a request; let the API re-run it on a fallback model.
-        let fallback = ["claude-opus-5", "claude-fable-5", "claude-sonnet-5-5"].iter().any(|p| self.model.starts_with(p));
+        let fallback = ["claude-opus-5", "claude-fable-5", "claude-sonnet-5-5"].iter().any(|p| model.starts_with(p));
         if fallback {
             body["fallbacks"] = json!("default");
         }

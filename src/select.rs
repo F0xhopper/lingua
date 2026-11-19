@@ -7,7 +7,15 @@ use rand::Rng;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 
-const RECENT: &str = "s.id NOT IN (SELECT sentence_id FROM attempts WHERE source='v' ORDER BY id DESC LIMIT 300)";
+/// SQL condition excluding sentences attempted lately.
+fn not_recent(store: &Store) -> String {
+    let ids = store.recent_ids(300);
+    if ids.is_empty() {
+        "1".into()
+    } else {
+        format!("s.id NOT IN ({})", ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","))
+    }
+}
 
 struct Cand {
     id: i64,
@@ -15,26 +23,30 @@ struct Cand {
     skills: Vec<String>,
     /// Lemmas in the sentence the learner is not yet taken to know.
     unknown: usize,
+    book_id: i64,
 }
 
 fn candidates(store: &Store, cond: &str, lo: f64, hi: f64, limit: i64) -> Vec<Cand> {
     let sql = format!(
-        "SELECT s.id, s.difficulty, (SELECT group_concat(skill) FROM c.sentence_skills k WHERE k.sentence_id = s.id)
-         FROM c.sentences s WHERE {cond} AND s.difficulty BETWEEN ?1 AND ?2 ORDER BY random() LIMIT ?3"
+        "SELECT s.id, s.difficulty, (SELECT group_concat(skill) FROM sentence_skills k WHERE k.sentence_id = s.id), s.book_id
+         FROM sentences s WHERE {cond} AND s.difficulty BETWEEN ?1 AND ?2 ORDER BY random() LIMIT ?3"
     );
     let mut out = Vec::new();
-    if let Ok(mut st) = store.db.prepare(&sql) {
+    if let Ok(mut st) = store.corpus.prepare(&sql) {
         if let Ok(rows) = st.query_map(params![lo, hi, limit], |r| {
             Ok(Cand {
                 id: r.get(0)?,
                 difficulty: r.get(1)?,
                 skills: r.get::<_, Option<String>>(2)?.unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
                 unknown: 0,
+                book_id: r.get(3)?,
             })
         }) {
             out.extend(rows.flatten());
         }
     }
+    let repeats = store.duplicate_ids();
+    out.retain(|c: &Cand| !repeats.contains(&c.id));
     out
 }
 
@@ -75,13 +87,16 @@ pub fn unknown_words(store: &Store, lemmas: &[String]) -> Vec<String> {
 /// Adaptive choice: near the learner's level, at most a word or two unknown, weighted towards
 /// focus skills, weak or rusty skills and words due for review.
 pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
-    let ability = store.ability().unwrap_or(20.0);
+    let ability = store.ability().unwrap_or(learner::START_LEVEL);
     let scope = store.scope().sql();
-    let target = (ability - 10.0).max(2.0);
+    // Aim for sentences the learner gets right about four times in five: hard enough to
+    // learn from, easy enough to keep reading.
+    let target = (ability - 22.0).max(2.0);
     let mut span = 12.0;
     let mut cands = Vec::new();
+    let recent = not_recent(store);
     while span <= 110.0 {
-        cands = candidates(store, &format!("{scope} AND {RECENT}"), target - span, target + span, 250);
+        cands = candidates(store, &format!("{scope} AND {recent}"), target - span, target + span, 250);
         cands.retain(|c| !exclude.contains(&c.id));
         if cands.len() >= 8 {
             break;
@@ -102,11 +117,15 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
     let avoid = store.avoid();
     let states = store.skill_states();
     let due = store.lemmas_due();
+    // Practice supports the reading: sentences from the book being read are preferred, and
+    // most of all the ones already read there, which are worth getting exactly right.
+    let reading = store.last_book();
+    let place = reading.and_then(|b| store.bookmark(b)).unwrap_or(0);
     let mut due_sentences: HashSet<i64> = HashSet::new();
     if !due.is_empty() {
         let marks = vec!["?"; due.len()].join(",");
-        let sql = format!("SELECT DISTINCT sentence_id FROM c.tokens WHERE lemma IN ({marks})");
-        if let Ok(mut st) = store.db.prepare(&sql) {
+        let sql = format!("SELECT DISTINCT sentence_id FROM tokens WHERE lemma IN ({marks})");
+        if let Ok(mut st) = store.corpus.prepare(&sql) {
             if let Ok(rows) = st.query_map(rusqlite::params_from_iter(due.iter()), |r| r.get::<_, i64>(0)) {
                 due_sentences.extend(rows.flatten());
             }
@@ -140,6 +159,9 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
             if c.skills.iter().any(|s| avoid.contains(s)) {
                 w *= 0.02;
             }
+            if Some(c.book_id) == reading {
+                w *= if c.id <= place { 4.5 } else { 3.0 };
+            }
             w
         })
         .collect();
@@ -158,7 +180,7 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
 /// Sentences the learner can otherwise read (near their level, few unknown words) are preferred,
 /// so that the drilled feature is the only hard thing in the sentence.
 fn climb(store: &Store, mut cands: Vec<Cand>, n: usize) -> Vec<i64> {
-    let ability = store.ability().unwrap_or(20.0);
+    let ability = store.ability().unwrap_or(learner::START_LEVEL);
     count_unknown(store, &mut cands);
     cands.sort_by(|a, b| a.difficulty.partial_cmp(&b.difficulty).unwrap());
     let tiers: [Box<dyn Fn(&Cand) -> bool>; 3] = [
@@ -194,7 +216,7 @@ fn safe_id(s: &str) -> String {
 /// Sentences exercising one skill, easiest first.
 pub fn drill_skill(store: &Store, skill: &str, n: usize) -> Vec<i64> {
     let scope = store.scope().sql();
-    let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{}')", safe_id(skill));
+    let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM sentence_skills WHERE skill='{}')", safe_id(skill));
     climb(store, candidates(store, &cond, 0.0, 100.0, 4000), n)
 }
 
@@ -204,8 +226,8 @@ pub fn drill_contrast(store: &Store, c: &Contrast, n: usize) -> Vec<i64> {
     let scope = store.scope().sql();
     let side = |has: &str, lacks: &str, k: usize| {
         let cond = format!(
-            "{scope} AND s.id IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{}')
-             AND s.id NOT IN (SELECT sentence_id FROM c.sentence_skills WHERE skill='{}')",
+            "{scope} AND s.id IN (SELECT sentence_id FROM sentence_skills WHERE skill='{}')
+             AND s.id NOT IN (SELECT sentence_id FROM sentence_skills WHERE skill='{}')",
             safe_id(has),
             safe_id(lacks)
         );
@@ -225,7 +247,7 @@ pub fn drill_lemma(store: &Store, lemma: &str, n: usize) -> Vec<i64> {
     if safe.is_empty() {
         return Vec::new();
     }
-    let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM c.tokens WHERE lemma='{safe}' COLLATE NOCASE OR form='{safe}' COLLATE NOCASE)");
+    let cond = format!("{scope} AND s.id IN (SELECT sentence_id FROM tokens WHERE lemma='{safe}' COLLATE NOCASE OR form='{safe}' COLLATE NOCASE)");
     climb(store, candidates(store, &cond, 0.0, 100.0, 4000), n)
 }
 
@@ -233,7 +255,7 @@ pub fn drill_lemma(store: &Store, lemma: &str, n: usize) -> Vec<i64> {
 pub fn read_through(store: &Store, book_id: i64, n: usize) -> Vec<i64> {
     let after = store.bookmark(book_id).unwrap_or(0);
     let mut out = Vec::new();
-    if let Ok(mut st) = store.db.prepare("SELECT id FROM c.sentences WHERE book_id=?1 AND id > ?2 ORDER BY id LIMIT ?3") {
+    if let Ok(mut st) = store.corpus.prepare("SELECT id FROM sentences WHERE book_id=?1 AND id > ?2 ORDER BY id LIMIT ?3") {
         if let Ok(rows) = st.query_map(params![book_id, after, n as i64], |r| r.get::<_, i64>(0)) {
             out.extend(rows.flatten());
         }
@@ -241,20 +263,85 @@ pub fn read_through(store: &Store, book_id: i64, n: usize) -> Vec<i64> {
     out
 }
 
-/// Due reviews, shuffled.
+/// A readable sentence containing a word that is due for review: within reach of the learner,
+/// with as few other unknown words as possible, and not one seen lately.
+pub fn sentence_for_lemma(store: &Store, lemma: &str, exclude: &[i64]) -> Option<i64> {
+    let ability = store.ability().unwrap_or(learner::START_LEVEL);
+    let scope = store.scope().sql();
+    let recent = not_recent(store);
+    let safe = lemma.replace('\'', "''");
+    let with = format!("s.id IN (SELECT sentence_id FROM tokens WHERE lemma='{safe}')");
+    // Prefer the chosen sources and fresh sentences; fall back to anywhere in the corpus.
+    for cond in [format!("{scope} AND {recent} AND {with}"), format!("{recent} AND {with}"), with.clone()] {
+        let mut cands = candidates(store, &cond, 0.0, 100.0, 120);
+        cands.retain(|c| !exclude.contains(&c.id));
+        if cands.is_empty() {
+            continue;
+        }
+        count_unknown(store, &mut cands);
+        // The due word itself is unknown by definition, so it is not held against the sentence.
+        let cost = |c: &Cand| c.unknown.saturating_sub(1) as f64 * 25.0 + (c.difficulty - (ability - 5.0)).max(0.0);
+        cands.sort_by(|a, b| cost(a).partial_cmp(&cost(b)).unwrap());
+        let top = cands.len().min(4);
+        return Some(cands[rand::thread_rng().gen_range(0..top)].id);
+    }
+    None
+}
+
+/// What a review session covers: sentences that are due, then one sentence for each word
+/// that is due and not already in one of them.
 pub fn reviews(store: &Store, n: usize) -> Vec<(Source, i64)> {
     let mut due = store.reviews_due();
     due.shuffle(&mut rand::thread_rng());
     due.truncate(n);
+    let mut ids: Vec<i64> = due.iter().filter(|d| d.0 == Source::Vulgate).map(|d| d.1).collect();
+    let mut covered: std::collections::HashSet<String> = store.sentence_lemmas(&ids).into_values().flatten().collect();
+    for lemma in store.lemmas_due() {
+        if due.len() >= n {
+            break;
+        }
+        if covered.contains(&lemma) {
+            continue;
+        }
+        if let Some(id) = sentence_for_lemma(store, &lemma, &ids) {
+            covered.extend(store.sentence_lemmas(&[id]).into_values().flatten());
+            ids.push(id);
+            due.push((Source::Vulgate, id));
+        }
+    }
     due
+}
+
+/// How many items a review session would hold right now.
+pub fn reviews_waiting(store: &Store) -> usize {
+    let (n_sentences, n_words) = store.due_counts();
+    // Beyond what the lists hold, the exact overlap no longer matters: report the totals.
+    if n_sentences > 50 || n_words > 40 {
+        return n_sentences + n_words;
+    }
+    let sentences = store.reviews_due();
+    let ids: Vec<i64> = sentences.iter().filter(|d| d.0 == Source::Vulgate).map(|d| d.1).collect();
+    let covered: std::collections::HashSet<String> = store.sentence_lemmas(&ids).into_values().flatten().collect();
+    sentences.len() + store.lemmas_due().iter().filter(|l| !covered.contains(*l)).count()
+}
+
+/// The sentences of a passage read before, for reading again.
+pub fn passage_range(store: &Store, book_id: i64, first: i64, last: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    if let Ok(mut st) = store.corpus.prepare("SELECT id FROM sentences WHERE book_id=?1 AND id BETWEEN ?2 AND ?3 ORDER BY id") {
+        if let Ok(rows) = st.query_map(params![book_id, first, last], |r| r.get::<_, i64>(0)) {
+            out.extend(rows.flatten());
+        }
+    }
+    out
 }
 
 /// The easiest sentence showing a skill, used as the worked example on a drill card.
 pub fn example_for(store: &Store, skill: &str) -> Option<i64> {
     store
-        .db
+        .corpus
         .query_row(
-            "SELECT s.id FROM c.sentences s JOIN c.sentence_skills k ON k.sentence_id = s.id
+            "SELECT s.id FROM sentences s JOIN sentence_skills k ON k.sentence_id = s.id
              WHERE k.skill = ?1 AND s.n_tokens BETWEEN 4 AND 12 AND s.reference != '' ORDER BY s.difficulty LIMIT 1",
             params![skill],
             |r| r.get(0),

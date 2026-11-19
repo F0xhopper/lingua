@@ -1,0 +1,83 @@
+name: Deploy
+
+# On every push to main: run the tests, then apply database migrations, then release the API.
+# The web app is deployed by Vercel itself, from the same push, through its GitHub integration.
+#
+# Needs these repository secrets (Settings > Secrets and variables > Actions):
+#   FLY_API_TOKEN           a Fly.io deploy token for the app   (fly tokens create deploy)
+#   SUPABASE_ACCESS_TOKEN   a Supabase personal access token     (dashboard > Account > Access tokens)
+#   SUPABASE_DB_PASSWORD    the project's database password
+# and these repository variables:
+#   SUPABASE_PROJECT_REF    the project's reference id (the part before .supabase.co)
+#   DEPLOY_ENABLED          "true" once the secrets above are in place; until then only the tests run
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time; a newer push waits for the one in progress.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      api: ${{ steps.filter.outputs.api }}
+      db: ${{ steps.filter.outputs.db }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            api:
+              - 'src/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'Dockerfile'
+              - 'fly.toml'
+              - 'supabase/supabase-ca.crt'
+            db:
+              - 'supabase/migrations/**'
+
+  database:
+    needs: [test, changes]
+    if: vars.DEPLOY_ENABLED == 'true' && (needs.changes.outputs.db == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}"
+      # Applies only the migration files the database has not seen yet.
+      - run: supabase db push
+
+  api:
+    # Migrations first: the API checks at start that every table exists.
+    needs: [test, changes, database]
+    if: always() && vars.DEPLOY_ENABLED == 'true' && needs.test.result == 'success' && (needs.database.result == 'success' || needs.database.result == 'skipped') && (needs.changes.outputs.api == 'true' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: superfly/flyctl-actions/setup-flyctl@master
+      - run: flyctl deploy --remote-only
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      - name: Check the released API answers
+        run: |
+          for i in $(seq 1 12); do
+            if curl -fsS "https://$(grep -m1 '^app' fly.toml | cut -d'"' -f2).fly.dev/api/health"; then exit 0; fi
+            sleep 5
+          done
+          echo "The API did not answer its health check after the release." >&2
+          exit 1

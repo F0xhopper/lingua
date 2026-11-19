@@ -1,0 +1,34 @@
+# The Lingua API on Fly.io. Secrets (DATABASE_URL, ANTHROPIC_API_KEY, ALLOWED_EMAILS) are
+# set with `fly secrets set`, never here.
+app = "lingua-tutor-api"
+primary_region = "lhr"
+
+[env]
+  PORT = "8080"
+  # The Supabase project's CA certificate, shipped in the image, so the database
+  # connection is verified.
+  DATABASE_CA_CERT = "/etc/lingua/supabase-ca.crt"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # One small machine that stops when nobody is using it and starts on the next request.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/api/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

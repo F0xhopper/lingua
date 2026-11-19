@@ -1,120 +1,176 @@
-# interpres
+# Lingua
 
-An adaptive Latin translation tutor for the terminal. It gives you one sentence of the Vulgate New Testament at a time, you translate it, and it works out what you understood, what you did not, and what to show you next.
+A daily Latin reading tutor built on the Vulgate New Testament. It gives you a sentence or a passage, you translate or read it, and it works out what you understood, what you did not, and what to show you next. Words you look up or miss come back in fresh sentences on a spaced schedule.
 
-Built with Rust and [ratatui](https://ratatui.rs). Grading, composing and questions use the Claude API; everything else runs locally from a SQLite database.
+There are two ways to use it:
 
-## Setup
+- **The web app** (`web/`): Next.js, signs in with Supabase Auth, works on a phone or a computer, and keeps your progress in Supabase Postgres.
+- **The terminal app** (`lingua` with no arguments): the original interface, with progress in a local SQLite file.
+
+Both run on the same Rust core. Grading, composing and questions use the Claude API; everything else is computed locally from a sentence database.
+
+```
+web/ (Next.js)  ──/api──▶  lingua serve (Rust, axum)  ──▶  Supabase Postgres   learner data
+      │                          │                    ──▶  corpus.db (SQLite)  10,700 sentences, read-only
+      └── Supabase Auth ─────────┘ verifies the sign-in token
+```
+
+## Run it locally
+
+You need Rust, Node 20+ and pnpm.
 
 ```sh
-cargo install --path .
-interpres build-corpus        # once: downloads sources (~35 MB) and builds the sentence database
-export ANTHROPIC_API_KEY=...  # optional, see below
-interpres
+cargo build
+cargo run -- build-corpus          # once: downloads sources (~35 MB) and builds the sentence database
+cargo run -- serve --dev           # the API on http://127.0.0.1:8787, no sign-in, local SQLite
+
+cd web
+pnpm install
+pnpm dev                           # the app on http://localhost:3000
 ```
 
-Without an API key the tutor still works: you see the reference translation and rate yourself. With a key, your translation is graded, errors are tied to the exact Latin words, and Compose, "tell the tutor" and "ask a question" become available.
+`--dev` is for your own machine only: every request is the same local user. Set `ANTHROPIC_API_KEY` before `serve` to have translations graded; without it you compare with the reference and rate yourself.
 
-Optional `~/.config/interpres/config.toml`:
+## Launch it
 
-```toml
-model = "claude-opus-5-5"   # any Claude model id
-effort = "medium"           # reasoning effort for grading: low, medium, high
-session_length = 10
-passage_length = 6         # sentences per reading passage
-# api_key = "..."           # alternative to the environment variable
+### 1. Supabase
+
+1. Create a project at supabase.com.
+2. Apply the schema: `npx supabase link --project-ref <ref>` then `npx supabase db push`, or paste **every** file in `supabase/migrations/` into the SQL editor, in order (there are two). Every table has row level security with no policies, so the browser key cannot read or change anything; only the API can. The API checks at start that every table exists.
+3. Under **Authentication > Sign In / Providers**, enable the providers you want (Google and GitHub are the defaults the login page offers) and email sign-in links. For company single sign-on, add a SAML provider (`npx supabase sso add`) and set `NEXT_PUBLIC_ENTERPRISE_SSO=1`.
+4. Under **Authentication > URL Configuration**, set the site URL to your web address and add `https://<your-site>/auth/callback` to the redirect URLs.
+5. Keep email confirmation on, and turn off new sign-ups once you have signed in. Set `ALLOWED_EMAILS` on the API (below): it only lets in listed addresses that Supabase has confirmed, and will not start without the list unless `ALLOW_ANYONE=1` is set. The API uses your Anthropic key for anyone it lets in.
+
+### 2. The API
+
+Build the image and run it anywhere that runs containers (Fly.io, Render, Railway, a small VM):
+
+```sh
+docker build -t lingua-api .
+docker run --env-file .env -p 8080:8080 lingua-api
 ```
 
-Data lives in `~/.local/share/interpres` (`corpus.db` is rebuildable, `user.db` is your progress). Set `INTERPRES_DATA` to move it.
+Copy `.env.example` to `.env` and fill it in. The ones that matter:
+
+| Variable | What it is |
+|---|---|
+| `SUPABASE_URL` | The project URL. Tokens are checked against the keys it publishes. |
+| `DATABASE_URL` | The project's Postgres connection string: session pooler (port 5432) or direct. Not the transaction pooler. |
+| `ALLOWED_EMAILS` | Comma-separated addresses that may use the service. Required, unless `ALLOW_ANYONE=1`. |
+| `DATABASE_CA_CERT` | The project's CA certificate, if your system does not already trust the database's certificate. |
+| `AI_DAILY_LIMIT` | Model requests one account may make per day (default 100). Kept in the database, so it survives restarts. |
+| `ANTHROPIC_API_KEY` | For grading, questions and composing. Optional. |
+| `ALLOWED_ORIGINS` | Only if browsers call the API directly instead of through the web app's proxy. |
+
+The service refuses to start without `SUPABASE_URL` and `DATABASE_URL` unless `--dev` is passed, and checks at start that the tables exist. `GET /api/health` is the health check.
+
+### 3. The web app
+
+Deploy `web/` to Vercel (or anywhere that runs Next.js) with:
+
+| Variable | What it is |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | The project URL. |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | The publishable (anon) key. |
+| `API_URL` | Where the API runs. Requests to `/api` are proxied there. |
+| `NEXT_PUBLIC_SITE_URL` | This site's public address. Redirects after sign-in go here and nowhere else. |
+| `NEXT_PUBLIC_AUTH_PROVIDERS` | Sign-in buttons to show, e.g. `google,github`. |
+| `NEXT_PUBLIC_API_URL` | Optional: have browsers call the API directly. A hosting platform's proxy may cut off a slow grading request; this avoids it. Then list the site in the API's `ALLOWED_ORIGINS`. |
+
+It can be added to a phone's home screen from the browser's share menu.
 
 ## What you can do
 
-The home screen opens on **Today**: a short plan worked out from what is due, what you have done today and what keeps going wrong. Press Enter to do the next step, and when a session ends, Enter carries on to the one after. You never have to choose unless you want to.
-
-| Today's step | When it appears |
-|---|---|
-| Review | Sentences you missed are due again |
-| Practise | Every day: a session of sentences at your level |
-| Drill | A skill you missed at least twice this week, or one marked weak |
-| Read on | The next passage of the book you are reading |
-
-Everything is also available from the menu underneath:
+**Today** opens on a short plan with reading at its centre: a couple of passages from the book you are in, then whatever is due for review, a short translation check, and a drill if something keeps going wrong. One button does the next step, starting with the reading.
 
 | Menu | What it does |
 |---|---|
-| Practise | Sentences near your level with at most a word or two you do not know, weighted towards weak or rusty skills, your focus list and words due for review |
-| Read a book | A passage of consecutive sentences to read for meaning, then a few questions; you translate only the sentences you did not follow. Or go sentence by sentence |
-| Drill a skill or word | One construction, a confusable pair mixed together, or a word, easiest first, after a short explainer |
-| Compose | The model writes new practice sentences on a subject you choose, at your level, using your focus skills |
-| Review | Sentences you missed, returning after 1, 3, 9 and 27 days |
-| Sources | Limit practice and drills to chosen books and chapter ranges |
-| Progress | Your level, vocabulary coverage and the state of each skill |
+| Read | The main activity. A passage of consecutive sentences to read for meaning, then a few questions; you translate only the sentences you did not follow. The books are laid out as a path from the easiest (John) to the hardest, with how each sits against your level; the app recommends the next one and moves you on when a book is finished, and you can read any book at any time. Passages come back to be read again after about 3 and 10 days |
+| Practise | A short translation check beside the reading: a few sentences at your level, mostly from the book you are in, with at most a word or two you do not know, weighted towards weak or rusty skills, your focus list and words due for review |
+| Drill | One construction, a confusable pair mixed together, or a word, easiest first, after a short explainer. Also an eight-question forms warm-up |
+| Review | Sentences you missed, and a fresh sentence for every word that is due |
+| Words | Every word you looked up, marked or got wrong, with when it is next due |
+| Compose | The model writes new practice sentences on a subject you choose |
+| Progress | Level, vocabulary coverage, the week in review and the state of each skill |
+| Tutor | A Latin specialist you can ask from any screen. It sees the sentence you are on and your record, answers from numbered treebank passages you can open, and gives only hints while you are still translating |
+| Settings | Typed or quick answers, session length, sources (books and chapters), erase progress |
 
-In a session:
+In a sentence:
 
-- `Tab` moves to the Latin; `←` `→` choose a word, `g` shows its meaning, `p` its parse. Lookups cost a little score and queue the word for review.
-- `Ctrl-R` shows the answer (counts as a miss), `Ctrl-S` skips without recording.
-- After feedback: Enter goes on, `t` try again (not counted), `w` show every word, `a` ask a question about the sentence.
-- After a miss you translate the part you got wrong once more before moving on. It is not scored; doing it yourself is what makes the correction stick.
-- After a good answer you sometimes get a quick check on one word ("what case is *mari*?"). It is answered from the treebank, not the model, and guards against translating familiar verses from memory.
-- In a mixed drill ("Perfect or imperfect?") you first say which of the two the sentence contains, then translate it.
-- The session summary names the skill you have missed most this week and offers a drill on it (`d`).
-
-On the drill screen, `f` and `x` put a skill on your focus or avoid list, and `t` lets you describe what you want in your own words.
+- Tap a word for its meaning or its parse. Lookups cost a little score and store the word for review. **Not sure** stores it with no cost and without showing it.
+- **Typed** mode has your translation graded, with errors tied to the exact Latin words. **Quick** mode is read, reveal, rate yourself, and tap the words you did not know.
+- After a miss you translate the part you got wrong once more before moving on.
+- After a good answer you sometimes get a quick check on one word ("what case is *mari*?"), answered from the treebank, not the model.
+- A session left half-way can be picked up on another device.
 
 ## How it works
 
-**Corpus.** `build-corpus` parses the PROIEL treebank of Jerome's Vulgate (about 10,700 usable sentences with hand-checked lemmas, morphology and syntax), aligns the Douay-Rheims by verse as a reference, and attaches short glosses. Rules over the parse trees tag each sentence with the skills it exercises (35 of them: cases, tenses, verb forms, pronouns, and constructions such as the ablative absolute or indirect statement). Each sentence gets a difficulty from its length, vocabulary rarity and constructions, expressed as a percentile.
+**Corpus.** `build-corpus` parses the PROIEL treebank of Jerome's Vulgate (about 10,700 usable sentences with hand-checked lemmas, morphology and syntax), aligns the Douay-Rheims by verse as a reference, and attaches short glosses. Rules over the parse trees tag each sentence with the skills it exercises (35 of them). Each sentence gets a difficulty from its length, vocabulary rarity and constructions, expressed as a percentile.
 
 **Learner model.**
 
 - *Level*: a number from 0 to 100 on the same percentile scale as sentence difficulty, moved after each counted attempt by how the result compared with expectation.
-- *Skills*: each keeps weighted success and failure evidence and shows as untested, weak, shaky, strong or rusty. A strong skill turns rusty when it has gone unpractised for longer than its evidence supports (10 days plus 4 per piece of evidence), and practice then brings it back for a check.
-- *Vocabulary*: a word counts as known if it is a name, is among the commonest words for your level, or you have translated sentences containing it correctly three times. Looking a word up or getting it wrong makes it unknown again and queues it for spaced review. Practice prefers sentences with exactly one unknown word and avoids those with more than two.
-- *Repeated errors*: every graded skill result is logged, and the skill missed most often in the last seven days becomes the suggested drill. If the skill it is commonly confused with is slipping too, the mixed drill is suggested.
+- *Reading first*: the daily plan is a set number of passages (two by default) and a short translation check (five sentences by default); both are settings. A beginner's passages are four sentences long. Without the model there are no questions to answer, so after you mark what you followed one of those sentences is picked for you to translate as a check.
+- *Starting point*: everyone starts at the bottom of A1 with the shortest, commonest sentences; there is no placement test. The level moves quickly for the first thirty sentences. "Start again from A1" in Settings returns there and keeps the history.
+- *Reading level*: a CEFR-style band (Pre-A1 to B2) for reading the Vulgate New Testament. A band is reached only when the level, the share of running vocabulary known, and the grammar that band depends on all support it; the Progress page lists what is missing for the next one. CEFR is not officially defined for Latin, and this text cannot show more than B2.
+- *Skills*: each keeps weighted success and failure evidence and shows as untested, weak, shaky, strong or rusty, with a cautious 0 to 100 score that fades when a skill goes unpractised. A graded answer credits or blames each skill by name. A self-rated miss is shared among the sentence's skills by how likely each was the cause (weaker and harder ones take more), and half of it goes to vocabulary when unknown words were involved. Self-rating also moves the level less than a graded answer.
+- *Vocabulary*: a word counts as known if it is a name, is among the commonest words for your level, or you have translated sentences containing it correctly three times. Looking a word up, marking it or getting it wrong makes it unknown again and puts it on the review schedule.
+- *Review schedule*: words and sentences are scheduled with FSRS (the algorithm Anki uses, via the `rs-fsrs` crate, default parameters). A due word is guaranteed a sentence: review picks one that contains it, is otherwise readable and has not been seen lately.
+- *Repeated errors*: the skill missed most often in the last seven days becomes the suggested drill.
 
 **Grading.** One API call per answer with structured output: a score, a result for each skill the sentence exercises, errors with the indices of the Latin words involved, missed vocabulary and short feedback. If the call fails you can rate the attempt yourself, so nothing is lost.
 
-**Composed sentences** are stored separately from the corpus, always labelled as written by the model, and never presented as Scripture. They update skills but not your level.
+**The tutor.** Before each question the server gathers evidence: the sentence or passage on screen, example sentences from the corpus for any Latin word or construction the question names, the matching explainer, and the learner's level, weak skills and recently missed words. The model is told to cite passages as `[n]`; afterwards only passages that exist and were cited are kept, and each can be opened under the answer. The translation of a sentence still being worked on is never sent to the browser. It uses a faster model than the grader (`LINGUA_TUTOR_MODEL`, default `claude-sonnet-5-5`).
 
-### Checking the grader and the tags
+**The web service.** Each request loads the learner's saved session, applies one action and saves it again. Answers (the reference, glosses, parses, the right option in a quick check) stay on the server until they are earned. Work for the model runs without holding the learner's lock, and a reply that arrives after the learner has cancelled or moved on is discarded. Each account has a daily allowance of model requests (`AI_DAILY_LIMIT`).
+
+## Tests
 
 ```sh
-interpres eval-grader      # 66 translations with planted errors and correct ones in varied styles
-interpres check-tags       # audit the skill tags on 200 random sentences
+cargo test                                   # core, terminal app, API and sign-in; fails if the corpus has not been built
+TEST_DATABASE_URL=postgres://... cargo test web_tests   # the same web tests against Postgres
+cd web && pnpm test && pnpm lint && pnpm typecheck
+cd web && pnpm e2e                           # a real browser, desktop and phone sizes
+npx supabase start && cd web && pnpm e2e:auth   # sign-in by emailed link against a local Supabase (needs Docker)
 ```
 
-`eval-grader` runs `eval/grader_cases.json`. Run it after changing the grading prompt or the model.
+The Postgres run applies the migration to the database it is given, so point it at a throwaway one: `docker run -d -e POSTGRES_PASSWORD=test -p 54329:5432 postgres:17`.
 
-`check-tags` asks the model to decide independently, from written criteria, which skills each sampled sentence contains, and compares that with the rules. Disagreements go to `eval/tag_check.tsv` to be read by a person: the model is a second opinion, not the truth, and in practice many of its disagreements are things it overlooked. Three rounds of this found and fixed real gaps in the rules (two-word passives, `ita ... ut` result clauses, subjects under a coordinator), taking agreement from 91% to 96%.
-
-Both commands make API calls: about 66 and 25 requests respectively.
+Checks that call the model (and cost money): `lingua eval-grader` runs 66 translations with planted errors through the grader, and `lingua check-tags` audits the skill tags on a sample of sentences. Run `eval-grader` after changing the grading prompt or the model.
 
 ## Layout
 
 ```
 src/corpus.rs   one-off corpus builder
 src/skills.rs   skill taxonomy and detection rules
-src/store.rs    database access (corpus + learner data)
-src/learner.rs  level, skill evidence, word and sentence review
+src/db.rs       one query interface over SQLite and Postgres
+src/store.rs    data access (corpus + learner data)
+src/learner.rs  level, skill evidence, FSRS review of words and sentences
 src/select.rs   choosing the next sentence for each mode
 src/ai.rs       Claude API client and prompts
-src/app.rs      interface state and behaviour
-src/ui.rs       rendering
-src/eval.rs     grader regression check
-src/tests.rs    end-to-end tests driving the interface
+src/engine.rs   the tutor as a state machine, for the web service
+src/server.rs   HTTP API, sign-in, per-learner locking
+src/app.rs      terminal interface state     src/ui.rs  terminal rendering
+web/            the Next.js app
+supabase/       database schema and local Supabase config
 ```
 
 ## Sources and licences
 
 The data is downloaded at build time and is not part of this repository.
 
-- Latin text and annotation: [PROIEL Treebank](https://github.com/proiel/proiel-treebank), Jerome's Vulgate, CC BY-NC-SA. Non-commercial use only. The text has no punctuation or capitals. The Gospels, Acts, Revelation and the major Pauline letters are complete; Hebrews and the Catholic epistles are only partly annotated.
+- Latin text and annotation: [PROIEL Treebank](https://github.com/proiel/proiel-treebank), Jerome's Vulgate, CC BY-NC-SA. **Non-commercial use only**, which applies to any service you run with it. The text has no punctuation or capitals. The Gospels, Acts, Revelation and the major Pauline letters are complete; Hebrews and the Catholic epistles are only partly annotated.
 - English reference: Douay-Rheims, Challoner revision (public domain).
 - Glosses: [Collatinus](https://github.com/biblissima/collatinus) lemma list (GPL), with corrections for common words. About 15% of lemmas, mostly rare, have no gloss; with an API key these are looked up on demand and cached.
+
+## Known limits
+
+- The terminal app (`src/app.rs`) has its own copy of the session loop, which predates the web engine (`src/engine.rs`). Both use the same learner model, but a change to how a session flows has to be made in both.
+- Nothing has been run against the real model through the web app: grading, passage questions and the tutor are tested with canned replies. Do one live run of each before inviting anyone.
+- There is no monitoring or alerting. The API logs each request, refused sign-ins and failed model jobs to standard error; your host keeps those logs. Supabase takes database backups according to your plan.
 
 ## Not done yet
 
 - Other sources (Psalms and the Office, classical authors).
-- Sending missed words to Anki and a session line to a daily note.
-- Passage questions for composed sentences and for the sentence-by-sentence mode.
+- A monthly benchmark on held-out sentences.
+- Reminders, and practising offline.

@@ -405,12 +405,12 @@ impl App {
     /// Work out today's steps from what is due, what has been done today and what keeps going wrong.
     pub fn build_plan(&self) -> Vec<Step> {
         let mut steps = Vec::new();
-        let due = self.store.reviews_due().len();
+        let due = select::reviews_waiting(&self.store);
         let reviewed = self.store.done_today("review");
         if due > 0 || reviewed > 0 {
             steps.push(Step {
                 kind: StepKind::Review,
-                title: if due > 0 { format!("Review {} sentence{} you missed", due.min(self.cfg.session_length), if due == 1 { "" } else { "s" }) } else { "Review".into() },
+                title: if due > 0 { format!("Review {} sentence{} and words that are due", due.min(self.cfg.session_length), if due == 1 { "" } else { "s" }) } else { "Review".into() },
                 reason: if due > 0 { "they are due again today".into() } else { format!("{reviewed} reviewed today") },
                 done: due == 0,
             });
@@ -717,7 +717,7 @@ impl App {
             }
             3 => {
                 if self.ai.is_none() {
-                    self.status = "Composing needs an API key: set ANTHROPIC_API_KEY or api_key in ~/.config/interpres/config.toml.".into();
+                    self.status = "Composing needs an API key: set ANTHROPIC_API_KEY or api_key in ~/.config/lingua/config.toml.".into();
                 } else {
                     self.prompt.clear();
                     self.screen = Screen::Prompt(PromptKind::ComposeTopic);
@@ -808,7 +808,7 @@ impl App {
                 }
             }
             KeyCode::Char('x') if self.src_pick_book => {
-                let _ = self.store.db.execute("DELETE FROM bookmarks WHERE book_id=?1", rusqlite::params![book.id]);
+                let _ = self.store.clear_bookmark(book.id);
                 self.status = format!("{} will start from the beginning.", book.name);
             }
             _ if self.src_pick_book => {}
@@ -1361,6 +1361,7 @@ impl App {
                     hints: hints.len(),
                     evidence: 1.0,
                     tag: s.tag.clone(),
+                    retry: s.retry,
                 };
                 let detail = serde_json::to_string(&g).unwrap_or_default();
                 s.grade = Some(g);
@@ -1375,8 +1376,7 @@ impl App {
         let score = [0.1, 0.45, 0.75, 1.0][rating - 1];
         let hints = Self::hint_lemmas(s);
         let adj = (score - (0.05 * hints.len() as f64).min(0.25)).max(0.0);
-        // Self-assessment is weaker evidence than a graded answer, so it carries half weight.
-        let skills_out = ex.skills.iter().map(|k| (k.clone(), score, 0.5)).collect();
+        let skills_out = learner::attribute(&self.store, &ex.skills, score, !hints.is_empty());
         s.self_score = Some(score);
         s.error = None;
         let out = Outcome {
@@ -1387,6 +1387,7 @@ impl App {
             hints: hints.len(),
             evidence: 0.5,
             tag: s.tag.clone(),
+                    retry: s.retry,
         };
         self.finish_attempt(out, &format!("{{\"self\":{rating}}}"));
     }
@@ -1397,7 +1398,7 @@ impl App {
         s.gave_up = true;
         s.answer = s.input.text.trim().to_string();
         let hints = Self::hint_lemmas(s);
-        let skills_out = ex.skills.iter().map(|k| (k.clone(), 0.0, 0.5)).collect();
+        let skills_out = learner::attribute(&self.store, &ex.skills, 0.0, !hints.is_empty());
         let out = Outcome {
             score: 0.0,
             counted: !s.retry && ex.source == Source::Vulgate,
@@ -1406,6 +1407,7 @@ impl App {
             hints: hints.len(),
             evidence: 0.0,
             tag: s.tag.clone(),
+                    retry: s.retry,
         };
         self.finish_attempt(out, "{\"gave_up\":true}");
     }

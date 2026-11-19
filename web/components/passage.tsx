@@ -1,0 +1,191 @@
+"use client";
+
+import { useState, type CSSProperties } from "react";
+import { ArrowRight, Check, Minus, X } from "lucide-react";
+import { Latin } from "@/components/latin";
+import { Pilcrow } from "@/components/ornaments";
+import { Card, Working } from "@/components/ui";
+import { plural } from "@/lib/format";
+import { useTutor } from "@/lib/tutor";
+import type { PassageView } from "@/lib/types";
+
+const RESULT = { correct: "Followed", partial: "Partly", wrong: "Missed" } as const;
+
+export function Passage({ p }: { p: PassageView }) {
+  const { act, busy } = useTutor();
+  const working = busy !== null;
+  const [answers, setAnswers] = useState<string[]>([]);
+  const [marked, setMarked] = useState<Set<number>>(new Set());
+
+  const reading = p.phase === "reading" || p.phase === "questions";
+  const toggle = (i: number) =>
+    setMarked((m) => {
+      const n = new Set(m);
+      if (!n.delete(i)) n.add(i);
+      return n;
+    });
+
+  return (
+    <div className="page rise" style={{ "--tone": "var(--sky)" } as CSSProperties}>
+      <div className="mb-6 flex items-start justify-between gap-4">
+        <div>
+          <div className="label mb-1 flex items-center gap-1.5">
+            <Pilcrow size={11} style={{ color: "var(--tone)" }} /> {p.reread ? "Reading again" : "Reading"}
+          </div>
+          <h1 className="title !text-[24px]">{p.title}</h1>
+        </div>
+        <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "close" })} disabled={working}>
+          Leave
+        </button>
+      </div>
+
+      <div className="leaf space-y-4">
+        {p.sentences.map((s, i) => (
+          <div key={s.n} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2">
+            {p.phase === "mark" ? (
+              <button
+                className="btn btn-icon !h-7 !w-7 mt-1"
+                onClick={() => toggle(i)}
+                aria-pressed={marked.has(i)}
+                aria-label={`Sentence ${s.n}: ${marked.has(i) ? "marked as not followed" : "followed"}`}
+                style={marked.has(i) ? { background: "var(--primary)", color: "var(--ink)" } : undefined}
+              >
+                {marked.has(i) ? <X size={13} /> : <span className="num text-[12px] font-semibold">{s.n}</span>}
+              </button>
+            ) : (
+              <span className="num pt-2 text-right text-[12px] font-semibold text-faint" title={s.citation}>
+                {s.n}
+              </span>
+            )}
+            <div className="min-w-0">
+              <Latin
+                small
+                versal={i === 0}
+                words={s.words}
+                busy={working}
+                onGloss={reading ? (wi) => act({ type: "p_gloss", pos: s.words[wi].pos! }) : undefined}
+                onParse={reading ? (wi) => act({ type: "p_parse", pos: s.words[wi].pos! }) : undefined}
+              />
+              {s.reference && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-6 space-y-5">
+        {p.phase === "reading" && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="max-w-[52ch] text-[13.5px] text-muted">
+              Read for meaning; do not translate. Tap a word to look it up: it is stored for review.
+              {p.lookups > 0 && ` ${plural(p.lookups, "word")} looked up so far.`}
+            </p>
+            {p.waiting ? (
+              <span className="flex items-center gap-3">
+                <Working>Writing the questions</Working>
+                <button className="btn btn-sm" onClick={() => act({ type: "cancel_wait" })}>
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button className="btn btn-primary btn-lg" onClick={() => act({ type: "p_proceed" })} disabled={working}>
+                {p.reread ? "I have read it" : "I have read it"} <ArrowRight size={15} />
+              </button>
+            )}
+          </div>
+        )}
+
+        {p.phase === "questions" && (
+          <Card left="Questions" right="Answer in English">
+            <form
+              className="card-body space-y-5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void act({ type: "p_answers", answers: p.questions.map((_, i) => answers[i] ?? "") });
+              }}
+            >
+              {p.questions.map((q, i) => (
+                <label key={i} className="block">
+                  <span className="mb-1.5 flex gap-2.5">
+                    <span className="label pt-1">{q.sentence}</span>
+                    <span>{q.question}</span>
+                  </span>
+                  <input
+                    className="field"
+                    value={answers[i] ?? ""}
+                    maxLength={600}
+                    autoFocus={i === 0}
+                    onChange={(e) => setAnswers((a) => Object.assign([...a], { [i]: e.target.value }))}
+                    placeholder="Your answer"
+                  />
+                </label>
+              ))}
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[12.5px] text-faint">The Latin stays above: look back at it as much as you like.</span>
+                <button className="btn btn-primary" disabled={working}>
+                  Check my answers
+                </button>
+              </div>
+            </form>
+          </Card>
+        )}
+
+        {p.phase === "checking" && (
+          <div className="card card-body flex items-center justify-between gap-3">
+            <Working>The tutor is checking your answers</Working>
+            <button className="btn btn-sm" onClick={() => act({ type: "cancel_wait" })}>
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {p.phase === "results" && (
+          <>
+            <div className="space-y-2.5">
+              {p.results.map((r, i) => (
+                <div key={i} className="card card-body">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="label">Sentence {r.sentence}</span>
+                    <span className={`chip ${r.result === "correct" ? "chip-solid" : ""}`}>
+                      {r.result === "correct" ? <Check size={12} /> : r.result === "partial" ? <Minus size={12} /> : <X size={12} />}
+                      {RESULT[r.result]}
+                    </span>
+                  </div>
+                  <p className="mt-2 font-medium">{r.question}</p>
+                  <p className="mt-1 text-[13.5px]">
+                    <span className="label mr-2">You</span>
+                    {r.yours || "(no answer)"}
+                  </p>
+                  <p className="mt-0.5 text-[13.5px]">
+                    <span className="label mr-2">Answer</span>
+                    {r.model}
+                  </p>
+                  <p className="mt-2 text-[13px] text-muted">{r.comment}</p>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[13.5px] text-muted">
+                {p.results.every((r) => r.result === "correct") ? "You followed all of it." : "The sentences you missed come next, to translate in full."}
+              </span>
+              <button className="btn btn-primary" onClick={() => act({ type: "p_finish" })} disabled={working}>
+                Continue <ArrowRight size={15} />
+              </button>
+            </div>
+          </>
+        )}
+
+        {p.phase === "mark" && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="max-w-[52ch] text-[13.5px] text-muted">
+              Tap the number of any sentence you did not follow. Those come next, to translate in full.
+              {marked.size > 0 && ` ${plural(marked.size, "sentence")} marked.`}
+            </p>
+            <button className="btn btn-primary btn-lg" onClick={() => act({ type: "p_mark", sentences: [...marked] })} disabled={working}>
+              {marked.size === 0 ? "I followed it all" : "Translate those"} <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

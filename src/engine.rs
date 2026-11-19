@@ -1,0 +1,1928 @@
+//! The tutor as a state machine for the web service. Each request loads the learner's saved
+//! state, applies one action and saves it again, so a session can be left on one device and
+//! picked up on another. Work for the model is handed back as a `Job`, run without holding
+//! any lock, and folded in afterwards with `complete`.
+
+use crate::ai::{Ai, Composed, FocusPlan, Grade, PQuestion, PResult};
+use crate::app::{build_probe, close_enough, PLACEMENTS};
+use crate::learner::{self, Applied, Outcome, Recommendation, CONTRASTS};
+use crate::paths::{self, DAY};
+use crate::select;
+use crate::skills::{self, SKILLS};
+use crate::store::{Exercise, Scope, ScopeItem, Source, Store};
+use crate::vals;
+use anyhow::{bail, Result};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Card,
+    Spot,
+    Answering,
+    Grading,
+    SelfGrade,
+    Feedback,
+    AskWaiting,
+    Fix,
+    FixDone,
+    Probe,
+    ProbeDone,
+    Summary,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PPhase {
+    Reading,
+    Questions,
+    Checking,
+    Results,
+    Mark,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Probe {
+    pub word: usize,
+    pub question: String,
+    pub options: Vec<String>,
+    pub correct: usize,
+    pub skill: String,
+    pub chosen: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Card {
+    pub title: String,
+    pub text: String,
+    pub example: Option<Exercise>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FixItem {
+    /// False when there is only a whole-verse reference to compare with: the learner
+    /// compares by eye, and the tutor does not pronounce on it.
+    #[serde(default = "yes")]
+    pub judged: bool,
+    pub tokens: Vec<usize>,
+    pub latin: String,
+    pub expected: String,
+    pub whole: bool,
+    pub typed: Option<String>,
+    pub matched: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Session {
+    pub mode: String,
+    pub label: String,
+    pub queue: VecDeque<(Source, i64)>,
+    pub target: usize,
+    pub done: usize,
+    pub ex: Option<Exercise>,
+    pub phase: Phase,
+    pub glossed: BTreeSet<usize>,
+    pub parsed: BTreeSet<usize>,
+    /// Words marked "not sure" without looking them up.
+    pub unsure: BTreeSet<usize>,
+    pub retry: bool,
+    pub gave_up: bool,
+    pub grade: Option<Grade>,
+    pub self_score: Option<f64>,
+    pub applied: Option<Applied>,
+    pub answer: String,
+    pub qa: Vec<(String, String)>,
+    pub probe: Option<Probe>,
+    pub scores: Vec<f64>,
+    pub start_ability: f64,
+    pub seen: Vec<i64>,
+    pub card: Option<Card>,
+    pub seq: u64,
+    pub error: Option<String>,
+    pub probes_right: usize,
+    pub probes_asked: usize,
+    pub tag: Option<String>,
+    pub contrast: Option<String>,
+    pub note: Option<(bool, String)>,
+    pub fixes: Vec<FixItem>,
+    pub fix_idx: usize,
+    pub fixes_done: bool,
+    pub learned: Vec<String>,
+    pub new_words: Vec<String>,
+    /// Words put into the review schedule during this session.
+    pub stored: Vec<String>,
+    /// When the current wait for the model began (grading, or a question).
+    #[serde(default)]
+    pub waiting_since: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Passage {
+    pub book_id: i64,
+    pub title: String,
+    pub sents: Vec<Exercise>,
+    pub phase: PPhase,
+    pub glossed: BTreeSet<usize>,
+    pub parsed: BTreeSet<usize>,
+    /// None while the questions are still being written.
+    pub questions: Option<Result<Vec<PQuestion>, String>>,
+    pub waiting: bool,
+    pub answers: Vec<String>,
+    pub results: Vec<PResult>,
+    pub seq: u64,
+    /// True when this passage has been read before and is being read again.
+    pub reread: bool,
+    /// When the passage was opened, or its answers sent for checking.
+    #[serde(default)]
+    pub since: i64,
+}
+
+impl Passage {
+    fn locate(&self, pos: usize) -> Option<(usize, usize)> {
+        let mut left = pos;
+        for (i, ex) in self.sents.iter().enumerate() {
+            if left < ex.words.len() {
+                return Some((i, left));
+            }
+            left -= ex.words.len();
+        }
+        None
+    }
+    fn questions(&self) -> &[PQuestion] {
+        match &self.questions {
+            Some(Ok(q)) => q,
+            _ => &[],
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Everything saved between requests.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    pub session: Option<Session>,
+    pub passage: Option<Passage>,
+    /// A one-off message for the learner, shown once.
+    pub notice: Option<String>,
+    /// True while sentences are being composed.
+    #[serde(default)]
+    pub composing: bool,
+    #[serde(default)]
+    pub pseq: u64,
+    /// Which compose request the app is waiting for.
+    #[serde(default)]
+    pub compose_seq: u64,
+    /// The conversation with the tutor.
+    #[serde(default)]
+    pub tutor: Vec<crate::tutor::Turn>,
+}
+
+impl State {
+    pub fn load(store: &Store) -> State {
+        store.session_state().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    }
+    pub fn save(&self, store: &Store) -> Result<()> {
+        store.save_session_state(&serde_json::to_string(self)?)
+    }
+}
+
+/// The longest translation or correction accepted, in characters. The longest sentence in
+/// the corpus translates in well under this.
+const MAX_ANSWER: usize = 2000;
+/// The longest question accepted.
+const MAX_QUESTION: usize = 600;
+/// How long a request to the model may be outstanding before the wait is given up on.
+const WAIT_LIMIT: i64 = 300;
+
+/// What the learner asks the tutor to do.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    // Starting something.
+    Step,
+    Practise,
+    Review,
+    Warmup,
+    Recommended,
+    Drill { skill: String },
+    Contrast { id: String },
+    Word { text: String },
+    Read { book_id: Option<i64> },
+    ReadSentences { book_id: i64 },
+    Reread,
+    Compose { topic: String },
+    FocusText { text: String },
+    // In a sentence.
+    CardContinue,
+    Spot { choice: usize },
+    Gloss { word: usize },
+    Parse { word: usize },
+    Unsure { word: usize },
+    Answer { text: String },
+    Reveal,
+    Rate { rating: usize, #[serde(default)] missed: Vec<usize> },
+    GiveUp,
+    Skip,
+    CancelWait,
+    Next,
+    Retry,
+    Ask { question: String },
+    Fix { text: String },
+    FixNext,
+    FixSkip,
+    Probe { choice: usize },
+    ProbeNext,
+    End,
+    Continue,
+    Close,
+    // In a passage.
+    PGloss { pos: usize },
+    PParse { pos: usize },
+    PProceed,
+    PAnswers { answers: Vec<String> },
+    PMark { sentences: Vec<usize> },
+    PFinish,
+}
+
+/// Work for the model.
+pub enum Job {
+    Grade { seq: u64, ex: Box<Exercise>, answer: String, hints: Vec<String> },
+    Ask { seq: u64, ex: Box<Exercise>, answer: String, question: String },
+    Questions { seq: u64, sents: Vec<Exercise>, n: usize },
+    Check { seq: u64, sents: Vec<Exercise>, qs: Vec<PQuestion>, answers: Vec<String> },
+    Compose { seq: u64, topic: String, ability: f64, focus: Vec<String>, avoid: Vec<String>, vocab: Vec<String> },
+    Focus { wish: String },
+    Gloss { lemma: String, parse: String },
+}
+
+impl Job {
+    /// Jobs the learner does not wait for: the reply is folded in when it arrives.
+    pub fn background(&self) -> bool {
+        matches!(self, Job::Questions { .. } | Job::Gloss { .. })
+    }
+
+    /// Run the job. This blocks on the network, so call it off the request thread.
+    pub fn run(self, ai: &Ai) -> Done {
+        let s = |e: anyhow::Error| e.to_string();
+        match self {
+            Job::Grade { seq, ex, answer, hints } => Done::Graded { seq, res: ai.grade(&ex, &answer, &hints).map_err(s) },
+            Job::Ask { seq, ex, answer, question } => Done::Answer { seq, res: ai.ask(&ex, &answer, &question).map_err(s) },
+            Job::Questions { seq, sents, n } => Done::Questions { seq, res: ai.passage_questions(&sents, n).map_err(s) },
+            Job::Check { seq, sents, qs, answers } => Done::Checked { seq, res: ai.check_answers(&sents, &qs, &answers).map_err(s) },
+            Job::Compose { seq, topic, ability, focus, avoid, vocab } => {
+                let res = ai.compose(&topic, ability, &focus, &avoid, &vocab, 5).map_err(s);
+                Done::Composed { seq, topic, res }
+            }
+            Job::Focus { wish } => Done::Focus { res: ai.plan_focus(&wish).map_err(s) },
+            Job::Gloss { lemma, parse } => {
+                let res = ai.gloss(&lemma, &parse).map_err(s);
+                Done::Gloss { lemma, res }
+            }
+        }
+    }
+}
+
+/// The result of a job.
+pub enum Done {
+    Graded { seq: u64, res: Result<Grade, String> },
+    Answer { seq: u64, res: Result<String, String> },
+    Questions { seq: u64, res: Result<Vec<PQuestion>, String> },
+    Checked { seq: u64, res: Result<Vec<PResult>, String> },
+    Composed { seq: u64, topic: String, res: Result<Vec<Composed>, String> },
+    Focus { res: Result<FocusPlan, String> },
+    Gloss { lemma: String, res: Result<String, String> },
+}
+
+#[derive(Clone)]
+enum StepKind {
+    Review,
+    Practise,
+    Drill(Recommendation),
+    Read,
+    Reread,
+}
+
+#[derive(Clone)]
+struct Step {
+    kind: StepKind,
+    title: String,
+    reason: String,
+    done: bool,
+}
+
+impl Step {
+    fn code(&self) -> &'static str {
+        match self.kind {
+            StepKind::Review => "review",
+            StepKind::Practise => "practise",
+            StepKind::Drill(_) => "drill",
+            StepKind::Read => "read",
+            StepKind::Reread => "reread",
+        }
+    }
+    fn json(&self) -> Value {
+        json!({"kind": self.code(), "title": self.title, "reason": self.reason, "done": self.done})
+    }
+}
+
+pub struct Engine<'a> {
+    pub store: &'a Store,
+    pub ai_on: bool,
+    /// Sentences in a drill or a review.
+    pub session_length: usize,
+    /// Sentences in a reading passage.
+    pub passage_length: usize,
+    /// Passages to read each day: the main part of the plan.
+    pub passages_per_day: usize,
+    /// Sentences to translate each day: the short accuracy check beside the reading.
+    pub practice_goal: usize,
+    /// "typed" (write a translation) or "quick" (reveal and rate yourself).
+    pub answer_mode: String,
+    /// Probability of a follow-up question after a good answer. Tests set this to 0 or 1.
+    pub probe_rate: f64,
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+impl<'a> Engine<'a> {
+    pub fn new(store: &'a Store, ai_on: bool) -> Engine<'a> {
+        let num = |key: &str, default: usize, lo: usize, hi: usize| store.pref(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(default).clamp(lo, hi);
+        Engine {
+            store,
+            ai_on,
+            session_length: num("session_length", 10, 3, 30),
+            passage_length: num("passage_length", 6, 3, 12),
+            passages_per_day: num("passages_per_day", 2, 1, 6),
+            practice_goal: num("practice_goal", 5, 3, 20),
+            answer_mode: store.pref("answer_mode").filter(|m| m == "quick").unwrap_or_else(|| "typed".into()),
+            probe_rate: 0.4,
+        }
+    }
+
+    fn ability(&self) -> f64 {
+        self.store.ability().unwrap_or(learner::START_LEVEL)
+    }
+
+    // ---------------------------------------------------------------- today's plan
+
+    /// Today's steps. Reading is the main thing: a set number of passages in the book being
+    /// read. Review of what is due, a short practice and a drill support it.
+    fn plan(&self) -> Vec<Step> {
+        let mut steps = Vec::new();
+
+        // Read: the next passages of the current book, or of the recommended one.
+        let read_today = self.store.done_today("reading") as usize;
+        let goal = self.passages_per_day;
+        let count = |n: usize| if n == 1 { "a passage".to_string() } else { format!("{n} passages") };
+        steps.push(match self.store.recommended_book() {
+            Some(b) => {
+                let place = self.store.bookmark(b.id).and_then(|id| self.store.load(Source::Vulgate, id).ok()).map(|ex| ex.citation);
+                Step {
+                    kind: StepKind::Read,
+                    title: format!("Read {} in {}", count(goal), b.name),
+                    reason: match (read_today, place) {
+                        (0, Some(p)) => format!("carrying on after {p}"),
+                        (0, None) => "from the beginning: the easiest book to start with".into(),
+                        (n, _) => format!("{} of {goal} read today", n.min(goal)),
+                    },
+                    done: read_today >= goal,
+                }
+            }
+            None => Step { kind: StepKind::Read, title: "Read".into(), reason: "you have read every book: choose one to read again".into(), done: true },
+        });
+
+        if let Some((_, first, _)) = self.store.reread_due() {
+            let place = self.store.load(Source::Vulgate, first).map(|e| e.citation).unwrap_or_default();
+            steps.push(Step { kind: StepKind::Reread, title: "Read a passage again".into(), reason: format!("from {place}, read a few days ago"), done: false });
+        }
+
+        let due = select::reviews_waiting(self.store);
+        let reviewed = self.store.done_today("review");
+        if due > 0 || reviewed > 0 {
+            let n = due.min(self.session_length);
+            steps.push(Step {
+                kind: StepKind::Review,
+                title: if due > 0 { format!("Review {n} sentence{} and words that are due", plural(n)) } else { "Review".into() },
+                reason: if due > 0 { "they are due again today".into() } else { format!("{reviewed} reviewed today") },
+                done: due == 0,
+            });
+        }
+
+        let practised = self.store.done_today("adaptive") as usize;
+        let goal = self.practice_goal;
+        steps.push(Step {
+            kind: StepKind::Practise,
+            title: format!("Translate {goal} sentences"),
+            reason: if practised == 0 { "a short check on accuracy, mostly from what you are reading".into() } else { format!("{} of {goal} done today", practised.min(goal)) },
+            done: practised >= goal,
+        });
+
+        let drilled = self.store.drilled_today();
+        if let Some(tag) = drilled.first() {
+            // One drill a day is the plan; further ones stay available from the Drill page.
+            let name = learner::contrast(tag).map(|c| c.name).or_else(|| skills::skill(tag).map(|s| s.name)).unwrap_or("a skill");
+            steps.push(Step { kind: StepKind::Practise, title: format!("Drill: {name}"), reason: "drilled today".into(), done: true });
+        } else if let Some(rec) = learner::recommend(self.store) {
+            steps.push(Step { title: rec.title(), reason: rec.reason(), kind: StepKind::Drill(rec), done: false });
+        }
+        steps
+    }
+
+    fn run_step(&self, st: &mut State, step: Step) -> Result<Option<Job>> {
+        match step.kind {
+            StepKind::Review => self.start_review(st),
+            StepKind::Practise => self.start_adaptive(st),
+            StepKind::Drill(rec) => self.start_recommended(st, &rec),
+            StepKind::Reread => return self.start_reread(st),
+            StepKind::Read => return self.start_reading(st),
+        }
+        Ok(None)
+    }
+
+    /// Open the next passage of the book being read. When that book is finished, move on
+    /// to the next one on the path and say so.
+    fn start_reading(&self, st: &mut State) -> Result<Option<Job>> {
+        let Some(book) = self.store.recommended_book() else {
+            st.notice = Some("You have read every book. Choose one on the Read page to start again.".into());
+            return Ok(None);
+        };
+        let moved = self.store.last_book().filter(|id| *id != book.id && self.store.book_finished(*id)).map(|id| self.book_name(id));
+        let job = self.start_passage(st, book.id, None)?;
+        if let (Some(done), true) = (moved, st.passage.is_some()) {
+            st.notice = Some(format!("You have finished {done}. Next on the path is {}.", book.name));
+        }
+        Ok(job)
+    }
+
+    // ---------------------------------------------------------------- starting sessions
+
+    fn start_session(&self, st: &mut State, mode: &str, label: String, queue: VecDeque<(Source, i64)>, target: usize, card: Option<Card>) {
+        let has_card = card.is_some();
+        st.passage = None;
+        st.session = Some(Session {
+            mode: mode.to_string(),
+            label,
+            queue,
+            target,
+            done: 0,
+            ex: None,
+            phase: Phase::Card,
+            glossed: BTreeSet::new(),
+            parsed: BTreeSet::new(),
+            unsure: BTreeSet::new(),
+            retry: false,
+            gave_up: false,
+            grade: None,
+            self_score: None,
+            applied: None,
+            answer: String::new(),
+            qa: Vec::new(),
+            probe: None,
+            scores: Vec::new(),
+            start_ability: self.ability(),
+            seen: Vec::new(),
+            card,
+            seq: 0,
+            error: None,
+            probes_right: 0,
+            probes_asked: 0,
+            tag: None,
+            contrast: None,
+            note: None,
+            fixes: Vec::new(),
+            fix_idx: 0,
+            fixes_done: false,
+            learned: Vec::new(),
+            new_words: Vec::new(),
+            stored: Vec::new(),
+            waiting_since: 0,
+        });
+        if !has_card {
+            self.next_exercise(st);
+        }
+    }
+
+    fn start_adaptive(&self, st: &mut State) {
+        self.start_session(st, "adaptive", "Practice".into(), VecDeque::new(), self.practice_goal, None);
+    }
+
+    fn start_warmup(&self, st: &mut State) {
+        self.start_session(st, "warmup", "Forms warm-up".into(), VecDeque::new(), 8, None);
+    }
+
+    fn start_review(&self, st: &mut State) {
+        let due = select::reviews(self.store, self.session_length);
+        if due.is_empty() {
+            st.notice = Some("Nothing is due for review.".into());
+        } else {
+            let n = due.len();
+            self.start_session(st, "review", "Review".into(), due.into(), n, None);
+        }
+    }
+
+    fn start_recommended(&self, st: &mut State, rec: &Recommendation) {
+        match rec.contrast {
+            Some(c) => self.start_contrast(st, c.id),
+            None => self.start_skill_drill(st, rec.skill.id),
+        }
+    }
+
+    fn start_skill_drill(&self, st: &mut State, id: &str) {
+        let Some(skill) = skills::skill(id) else {
+            st.notice = Some("That skill is not one the tutor knows.".into());
+            return;
+        };
+        let ids = select::drill_skill(self.store, skill.id, self.session_length);
+        if ids.is_empty() {
+            st.notice = Some(format!("No sentences with {} in the current sources. Widen them in Settings.", skill.name));
+            return;
+        }
+        let n = ids.len();
+        if n < self.session_length {
+            st.notice = Some(format!("Only {n} sentences with {} in the current sources.", skill.name));
+        }
+        let example = select::example_for(self.store, skill.id).and_then(|id| self.store.load(Source::Vulgate, id).ok());
+        let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
+        let card = Card { title: skill.name.to_string(), text: skill.card.to_string(), example };
+        self.start_session(st, "drill", format!("Drill: {}", skill.name), q, n, Some(card));
+        if let Some(s) = st.session.as_mut() {
+            s.tag = Some(skill.id.to_string());
+        }
+    }
+
+    fn start_contrast(&self, st: &mut State, id: &str) {
+        let Some(c) = learner::contrast(id) else {
+            st.notice = Some("That drill is not one the tutor knows.".into());
+            return;
+        };
+        let ids = select::drill_contrast(self.store, c, self.session_length);
+        if ids.len() < 4 {
+            st.notice = Some(format!("Too few sentences for \"{}\" in the current sources. Widen them in Settings.", c.name));
+            return;
+        }
+        let n = ids.len();
+        let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
+        let card = Card { title: c.name.to_string(), text: c.card.to_string(), example: None };
+        self.start_session(st, "contrast", c.name.to_string(), q, n, Some(card));
+        if let Some(s) = st.session.as_mut() {
+            s.tag = Some(c.id.to_string());
+            s.contrast = Some(c.id.to_string());
+        }
+    }
+
+    fn start_word_drill(&self, st: &mut State, text: &str) {
+        let text = text.trim();
+        let ids = select::drill_lemma(self.store, text, self.session_length);
+        if ids.is_empty() {
+            st.notice = Some(format!("No sentences with \"{text}\" in the current sources."));
+        } else {
+            let n = ids.len();
+            let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
+            self.start_session(st, "drill", format!("Word drill: {text}"), q, n, None);
+        }
+    }
+
+    fn start_read_sentences(&self, st: &mut State, book_id: i64) {
+        let ids = select::read_through(self.store, book_id, self.session_length);
+        let name = self.book_name(book_id);
+        if ids.is_empty() {
+            st.notice = Some(format!("You have reached the end of {name}. Start it again from the Read page."));
+        } else {
+            let n = ids.len();
+            let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
+            self.start_session(st, "readthrough", format!("Reading {name}"), q, n, None);
+        }
+    }
+
+    fn start_composed(&self, st: &mut State, topic: &str, list: Vec<Composed>) {
+        let ability = self.ability();
+        let mut q = VecDeque::new();
+        for c in &list {
+            let known: Vec<String> = c.skills.iter().filter(|s| skills::skill(s).is_some()).cloned().collect();
+            if let Ok(id) = self.store.save_generated(topic, &c.latin, &c.translation, &c.note, &known, &c.words(), ability) {
+                q.push_back((Source::Generated, id));
+            }
+        }
+        if q.is_empty() {
+            st.notice = Some("The composed sentences could not be saved.".into());
+            return;
+        }
+        let n = q.len();
+        self.start_session(st, "compose", "Composed practice (not Scripture)".into(), q, n, None);
+    }
+
+    fn book_name(&self, book_id: i64) -> String {
+        self.store.books().unwrap_or_default().iter().find(|b| b.id == book_id).map(|b| b.name.clone()).unwrap_or_default()
+    }
+
+    // ---------------------------------------------------------------- the sentence loop
+
+    fn next_exercise(&self, st: &mut State) {
+        let Some(s) = st.session.as_mut() else { return };
+        if s.done >= s.target {
+            return self.enter_summary(st);
+        }
+        if s.mode == "warmup" {
+            return self.next_warmup(st);
+        }
+        let next = if s.mode == "adaptive" { select::pick_adaptive(self.store, &s.seen).map(|id| (Source::Vulgate, id)) } else { s.queue.pop_front() };
+        let Some((source, id)) = next else {
+            return self.enter_summary(st);
+        };
+        match self.store.load(source, id) {
+            Ok(ex) => {
+                if source == Source::Vulgate {
+                    s.seen.push(id);
+                }
+                let lemmas: Vec<String> = ex.words.iter().map(|w| w.lemma.clone()).collect();
+                s.new_words = if source == Source::Vulgate { select::unknown_words(self.store, &lemmas) } else { Vec::new() };
+                let spot = s.contrast.as_deref().and_then(learner::contrast).map(|c| {
+                    let has_a = ex.skills.iter().any(|k| k == c.a);
+                    Probe {
+                        word: 0,
+                        question: "Before you translate: which of these is in this sentence?".into(),
+                        options: vec![skills::skill_name(c.a).to_string(), skills::skill_name(c.b).to_string()],
+                        correct: if has_a { 0 } else { 1 },
+                        skill: (if has_a { c.a } else { c.b }).to_string(),
+                        chosen: None,
+                    }
+                });
+                s.ex = Some(ex);
+                reset_for_exercise(s, false);
+                if let Some(p) = spot {
+                    s.probe = Some(p);
+                    s.phase = Phase::Spot;
+                }
+            }
+            Err(e) => {
+                s.error = Some(e.to_string());
+                self.enter_summary(st);
+            }
+        }
+    }
+
+    /// The warm-up asks one quick question about a form in each sentence, with no translation.
+    fn next_warmup(&self, st: &mut State) {
+        let states = self.store.skill_states();
+        let focus = self.store.focus();
+        let Some(s) = st.session.as_mut() else { return };
+        for _ in 0..8 {
+            let Some(id) = select::pick_adaptive(self.store, &s.seen) else { break };
+            s.seen.push(id);
+            let Ok(ex) = self.store.load(Source::Vulgate, id) else { continue };
+            if let Some(p) = build_probe(&ex, &states, &focus) {
+                s.ex = Some(ex);
+                reset_for_exercise(s, false);
+                s.new_words.clear();
+                s.probe = Some(Probe {
+                    word: p.word,
+                    question: p.question,
+                    options: p.options.iter().map(|o| o.to_string()).collect(),
+                    correct: p.correct,
+                    skill: p.skill.to_string(),
+                    chosen: None,
+                });
+                s.phase = Phase::Probe;
+                return;
+            }
+        }
+        self.enter_summary(st);
+    }
+
+    fn enter_summary(&self, st: &mut State) {
+        if let Some(s) = st.session.as_mut() {
+            s.phase = Phase::Summary;
+        }
+    }
+
+    fn hint_lemmas(s: &Session) -> Vec<String> {
+        lemmas_at(s.ex.as_ref(), &s.glossed)
+    }
+
+    fn submit(&self, st: &mut State, text: &str) -> Option<Job> {
+        let s = st.session.as_mut()?;
+        if s.phase != Phase::Answering {
+            return None;
+        }
+        let answer: String = text.trim().chars().take(MAX_ANSWER).collect();
+        if answer.is_empty() {
+            return None;
+        }
+        s.answer = answer.clone();
+        let ex = s.ex.clone()?;
+        if self.ai_on {
+            s.seq += 1;
+            s.phase = Phase::Grading;
+            s.waiting_since = paths::now();
+            Some(Job::Grade { seq: s.seq, ex: Box::new(ex), answer, hints: Self::hint_lemmas(s) })
+        } else {
+            s.phase = Phase::SelfGrade;
+            None
+        }
+    }
+
+    fn on_graded(&self, st: &mut State, seq: u64, res: Result<Grade, String>) {
+        let Some(s) = st.session.as_mut() else { return };
+        if s.seq != seq || s.phase != Phase::Grading {
+            return;
+        }
+        match res {
+            Err(e) => {
+                // Fall back to self-rating so the attempt is not lost.
+                s.error = Some(format!("{e} You can rate this one yourself."));
+                s.phase = Phase::SelfGrade;
+            }
+            Ok(g) => {
+                let Some(ex) = s.ex.clone() else { return };
+                let hints = Self::hint_lemmas(s);
+                let penalty = (0.05 * hints.len() as f64).min(0.25);
+                let score = (g.score as f64 / 100.0 - penalty).max(0.0);
+                let mut skills_out = Vec::new();
+                for r in &g.skill_results {
+                    let credit = match r.result.as_str() {
+                        "correct" => 1.0,
+                        "partial" => 0.5,
+                        "wrong" => 0.0,
+                        _ => continue,
+                    };
+                    if ex.skills.contains(&r.skill) {
+                        skills_out.push((r.skill.clone(), credit, 1.0));
+                    }
+                }
+                let mut missed = hints.clone();
+                for l in g.missed_lemmas.iter().chain(lemmas_at(Some(&ex), &s.unsure).iter()) {
+                    if ex.words.iter().any(|w| &w.lemma == l) && !missed.contains(l) {
+                        missed.push(l.clone());
+                    }
+                }
+                let out = Outcome { score, counted: !s.retry && ex.source == Source::Vulgate, skills: skills_out, missed, hints: hints.len(), evidence: 1.0, tag: s.tag.clone(), retry: s.retry };
+                let detail = serde_json::to_string(&g).unwrap_or_default();
+                s.grade = Some(g);
+                self.finish_attempt(st, out, &detail);
+            }
+        }
+    }
+
+    fn rate(&self, st: &mut State, rating: usize, missed_idx: &[usize]) {
+        let Some(s) = st.session.as_mut() else { return };
+        if s.phase != Phase::SelfGrade || !(1..=4).contains(&rating) {
+            return;
+        }
+        let Some(ex) = s.ex.clone() else { return };
+        let score = [0.1, 0.45, 0.75, 1.0][rating - 1];
+        let hints = Self::hint_lemmas(s);
+        let adj = (score - (0.05 * hints.len() as f64).min(0.25)).max(0.0);
+        let mut missed = hints.clone();
+        let tapped: BTreeSet<usize> = missed_idx.iter().copied().chain(s.unsure.iter().copied()).collect();
+        for l in lemmas_at(Some(&ex), &tapped) {
+            if !missed.contains(&l) {
+                missed.push(l);
+            }
+        }
+        let skills_out = learner::attribute(self.store, &ex.skills, score, !missed.is_empty());
+        s.self_score = Some(score);
+        s.error = None;
+        let out = Outcome { score: adj, counted: !s.retry && ex.source == Source::Vulgate, skills: skills_out, missed, hints: hints.len(), evidence: 0.5, tag: s.tag.clone(), retry: s.retry };
+        self.finish_attempt(st, out, &format!("{{\"self\":{rating}}}"));
+    }
+
+    fn give_up(&self, st: &mut State) {
+        let Some(s) = st.session.as_mut() else { return };
+        if s.phase != Phase::Answering {
+            return;
+        }
+        let Some(ex) = s.ex.clone() else { return };
+        s.gave_up = true;
+        let mut missed = Self::hint_lemmas(s);
+        let hints = missed.len();
+        for l in lemmas_at(Some(&ex), &s.unsure) {
+            if !missed.contains(&l) {
+                missed.push(l);
+            }
+        }
+        let skills_out = learner::attribute(self.store, &ex.skills, 0.0, !missed.is_empty());
+        let out = Outcome { score: 0.0, counted: !s.retry && ex.source == Source::Vulgate, skills: skills_out, missed, hints, evidence: 0.0, tag: s.tag.clone(), retry: s.retry };
+        self.finish_attempt(st, out, "{\"gave_up\":true}");
+    }
+
+    fn finish_attempt(&self, st: &mut State, out: Outcome, detail: &str) {
+        let Some(s) = st.session.as_mut() else { return };
+        let Some(ex) = s.ex.clone() else { return };
+        match learner::apply(self.store, &ex, &s.mode, &s.answer, detail, &out) {
+            Ok(a) => {
+                for w in &a.learned {
+                    if !s.learned.contains(w) {
+                        s.learned.push(w.clone());
+                    }
+                }
+                s.applied = Some(a);
+            }
+            Err(e) => s.error = Some(format!("Could not save this attempt: {e}")),
+        }
+        for w in &out.missed {
+            if !s.stored.contains(w) {
+                s.stored.push(w.clone());
+            }
+        }
+        if !s.retry {
+            s.scores.push(out.score);
+            s.done += 1;
+            if s.mode == "readthrough" {
+                let _ = self.store.set_bookmark(ex.book_id, ex.id);
+                let _ = self.store.set_pref("read_day", &self.store.day_start().to_string());
+            }
+            // Decide what, if anything, should be translated again before moving on.
+            s.fixes.clear();
+            s.fix_idx = 0;
+            s.fixes_done = false;
+            let item = |tokens: Vec<usize>, latin: String, expected: String, whole: bool| FixItem { judged: true, tokens, latin, expected, whole, typed: None, matched: false };
+            match &s.grade {
+                Some(g) if g.score < 80 => {
+                    for e in g.errors.iter().filter(|e| !e.latin.trim().is_empty() && !e.should_be.trim().is_empty()).take(2) {
+                        let tokens = e.token_indices.iter().filter(|i| **i >= 0 && (**i as usize) < ex.words.len()).map(|i| *i as usize).collect();
+                        s.fixes.push(item(tokens, e.latin.clone(), e.should_be.clone(), false));
+                    }
+                    if s.fixes.is_empty() && g.score < 60 && !g.good_translation.is_empty() {
+                        s.fixes.push(item(Vec::new(), ex.text.clone(), g.good_translation.clone(), true));
+                    }
+                }
+                None if out.score <= 0.45 && !ex.reference.is_empty() => {
+                    let mut fix = item(Vec::new(), ex.text.clone(), ex.reference.clone(), true);
+                    fix.judged = false;
+                    s.fixes.push(fix);
+                }
+                _ => {}
+            }
+        }
+        s.phase = Phase::Feedback;
+    }
+
+    fn after_feedback(&self, st: &mut State) {
+        let Some(s) = st.session.as_mut() else { return };
+        if s.phase != Phase::Feedback {
+            return;
+        }
+        if !s.retry && !s.fixes_done && !s.fixes.is_empty() {
+            s.fix_idx = 0;
+            s.phase = Phase::Fix;
+            return;
+        }
+        self.advance(st);
+    }
+
+    /// After feedback and any corrections: sometimes a quick check, then the next sentence.
+    fn advance(&self, st: &mut State) {
+        let states = self.store.skill_states();
+        let focus = self.store.focus();
+        let Some(s) = st.session.as_mut() else { return };
+        let good = s.scores.last().copied().unwrap_or(0.0) >= 0.7 && !s.retry && !s.gave_up;
+        if good && s.contrast.is_none() && rand::thread_rng().gen::<f64>() < self.probe_rate {
+            if let Some(p) = s.ex.as_ref().and_then(|ex| build_probe(ex, &states, &focus)) {
+                s.probe = Some(Probe {
+                    word: p.word,
+                    question: p.question,
+                    options: p.options.iter().map(|o| o.to_string()).collect(),
+                    correct: p.correct,
+                    skill: p.skill.to_string(),
+                    chosen: None,
+                });
+                s.phase = Phase::Probe;
+                return;
+            }
+        }
+        self.next_exercise(st);
+    }
+
+    fn finish_early(&self, st: &mut State) {
+        match st.session.as_ref().map(|s| s.done).unwrap_or(0) {
+            0 => st.session = None,
+            _ => self.enter_summary(st),
+        }
+    }
+
+    // ---------------------------------------------------------------- passages
+
+    fn start_passage(&self, st: &mut State, book_id: i64, again: Option<(i64, i64)>) -> Result<Option<Job>> {
+        let ids = match again {
+            Some((first, last)) => select::passage_range(self.store, book_id, first, last),
+            // A beginner reads a little at a time.
+            None => select::read_through(self.store, book_id, if self.ability() < 22.0 { self.passage_length.min(4) } else { self.passage_length }),
+        };
+        let name = self.book_name(book_id);
+        let sents: Vec<Exercise> = ids.iter().filter_map(|id| self.store.load(Source::Vulgate, *id).ok()).collect();
+        if sents.is_empty() {
+            st.notice = Some(format!("You have reached the end of {name}. Start it again from the Read page."));
+            return Ok(None);
+        }
+        let first = sents.first().map(|e| e.citation.clone()).unwrap_or_default();
+        st.pseq += 1;
+        let seq = st.pseq;
+        let reread = again.is_some();
+        let ask = self.ai_on && !reread;
+        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: sents.len().div_ceil(2).clamp(2, 4).min(sents.len()) });
+        st.session = None;
+        st.passage = Some(Passage {
+            book_id,
+            title: format!("{name}, from {first}"),
+            sents,
+            phase: PPhase::Reading,
+            glossed: BTreeSet::new(),
+            parsed: BTreeSet::new(),
+            questions: if ask { None } else { Some(Err("offline".into())) },
+            waiting: false,
+            answers: Vec::new(),
+            results: Vec::new(),
+            seq,
+            reread,
+            since: paths::now(),
+        });
+        Ok(job)
+    }
+
+    fn start_reread(&self, st: &mut State) -> Result<Option<Job>> {
+        match self.store.reread_due() {
+            Some((book, first, last)) => self.start_passage(st, book, Some((first, last))),
+            None => {
+                st.notice = Some("No passage is due to be read again.".into());
+                Ok(None)
+            }
+        }
+    }
+
+    fn passage_proceed(&self, st: &mut State) {
+        let Some(p) = st.passage.as_mut() else { return };
+        if p.phase != PPhase::Reading {
+            return;
+        }
+        if p.reread {
+            return self.finish_passage(st, Vec::new());
+        }
+        match &p.questions {
+            None => p.waiting = true,
+            Some(Ok(_)) => {
+                p.waiting = false;
+                p.phase = PPhase::Questions;
+                p.answers.clear();
+            }
+            Some(Err(e)) => {
+                if e != "offline" {
+                    st.notice = Some(format!("{e} Mark the sentences you did not follow yourself."));
+                }
+                p.waiting = false;
+                p.phase = PPhase::Mark;
+            }
+        }
+    }
+
+    fn passage_lookup(&self, st: &mut State, pos: usize, parse: bool) -> Option<Job> {
+        let p = st.passage.as_mut()?;
+        let (si, wi) = p.locate(pos)?;
+        let first = p.glossed.insert(pos);
+        if parse {
+            p.parsed.insert(pos);
+        }
+        let w = p.sents[si].words[wi].clone();
+        if first {
+            let _ = learner::lapse_lemma(self.store, &w.lemma);
+        }
+        (w.gloss.is_empty() && self.ai_on).then_some(Job::Gloss { lemma: w.lemma, parse: w.parse })
+    }
+
+    /// Record what the passage showed, move the bookmark, and hand any sentences that were
+    /// not followed to an ordinary translation session.
+    fn finish_passage(&self, st: &mut State, stumbles: Vec<usize>) {
+        let Some(p) = st.passage.clone() else { return };
+        let looked_up: Vec<String> = p.glossed.iter().filter_map(|pos| p.locate(*pos)).map(|(si, wi)| p.sents[si].words[wi].lemma.clone()).collect();
+        let credit_words = |ex: &Exercise, amount: f64| {
+            let mut seen: Vec<&str> = Vec::new();
+            for w in &ex.words {
+                if !looked_up.contains(&w.lemma) && !seen.contains(&w.lemma.as_str()) {
+                    seen.push(&w.lemma);
+                    let _ = learner::credit_lemma(self.store, &w.lemma, amount);
+                }
+            }
+        };
+        let n = p.sents.len();
+        let saved = self.store.transaction(|| {
+            if p.results.is_empty() {
+                // Self-marked or read again: weak evidence, words only.
+                for (i, ex) in p.sents.iter().enumerate() {
+                    if !stumbles.contains(&i) {
+                        credit_words(ex, 0.25);
+                    }
+                }
+            } else {
+                for (q, r) in p.questions().iter().zip(&p.results) {
+                    let ex = &p.sents[q.sentence as usize - 1];
+                    if r.result == "correct" {
+                        credit_words(ex, 0.5);
+                        for k in &ex.skills {
+                            let _ = learner::record_skill(self.store, k, 1.0, 0.3);
+                        }
+                    } else if r.result == "wrong" {
+                        // A question answered wrongly is evidence too, shared among the
+                        // sentence's skills like any miss with no named cause, at lower weight.
+                        let vocab = ex.words.iter().any(|w| looked_up.contains(&w.lemma));
+                        for (k, credit, weight) in learner::attribute(self.store, &ex.skills, 0.0, vocab) {
+                            let _ = learner::record_skill(self.store, &k, credit, weight * 0.6);
+                        }
+                    }
+                }
+            }
+            let (first, last) = (p.sents.first().map(|e| e.id).unwrap_or(0), p.sents.last().map(|e| e.id).unwrap_or(0));
+            if p.reread {
+                self.store.reread_done(p.book_id, first)?;
+            } else {
+                self.store.set_bookmark(p.book_id, last)?;
+                self.store.add_reread(p.book_id, first, last)?;
+                self.store.set_pref("read_day", &self.store.day_start().to_string())?;
+            }
+            learner::record_reading(self.store, first, n, n - stumbles.len().min(n), p.reread)
+        });
+        if let Err(e) = saved {
+            eprintln!("error: saving a finished passage: {e:#}");
+            st.notice = Some("That could not be saved, so your place has not moved. Please try again.".into());
+            return;
+        }
+        st.passage = None;
+        let mut to_translate: Vec<usize> = stumbles.iter().copied().filter(|i| *i < n).collect();
+        // With no questions to answer, the learner's own marking is all there is. One of the
+        // sentences they said they followed is picked to translate, as a check on that.
+        let mut spot = None;
+        if p.results.is_empty() && !p.reread {
+            let followed: Vec<usize> = (0..n).filter(|i| !to_translate.contains(i)).collect();
+            if !followed.is_empty() {
+                let pick = followed[rand::thread_rng().gen_range(0..followed.len())];
+                spot = Some(pick);
+                to_translate.push(pick);
+                to_translate.sort();
+            }
+        }
+        if to_translate.is_empty() {
+            st.notice = Some(if p.reread { format!("Passage read again: {n} sentences.") } else { format!("Passage read: you followed all {n} sentences. Your place is kept.") });
+        } else {
+            let q: VecDeque<(Source, i64)> = to_translate.iter().map(|i| (Source::Vulgate, p.sents[*i].id)).collect();
+            let k = q.len();
+            let label = match (spot, k) {
+                (Some(_), 1) => "From the passage: one to translate, as a check".to_string(),
+                (Some(_), _) => format!("From the passage: {k} to translate, one as a check"),
+                (None, _) => format!("From the passage: {k} to translate"),
+            };
+            self.start_session(st, "passage", label, q, k, None);
+        }
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    /// Apply one action. Returns work for the model when there is some.
+    pub fn act(&self, st: &mut State, action: Action) -> Result<Option<Job>> {
+        st.notice = None;
+        let need_ai = |st: &mut State, what: &str| {
+            st.notice = Some(format!("{what} needs the tutor's model, which is not configured on this server."));
+        };
+        match action {
+            Action::Step => {
+                if let Some(step) = self.plan().into_iter().find(|s| !s.done) {
+                    return self.run_step(st, step);
+                }
+                st.notice = Some("Today's plan is done. Anything else is extra.".into());
+            }
+            Action::Practise => self.start_adaptive(st),
+            Action::Review => self.start_review(st),
+            Action::Warmup => self.start_warmup(st),
+            Action::Recommended => match learner::recommend(self.store) {
+                Some(rec) => self.start_recommended(st, &rec),
+                None => st.notice = Some("Nothing stands out to drill right now.".into()),
+            },
+            Action::Drill { skill } => self.start_skill_drill(st, &skill),
+            Action::Contrast { id } => self.start_contrast(st, &id),
+            Action::Word { text } => self.start_word_drill(st, &text),
+            Action::Read { book_id } => match book_id {
+                Some(b) => return self.start_passage(st, b, None),
+                None => return self.start_reading(st),
+            },
+            Action::ReadSentences { book_id } => self.start_read_sentences(st, book_id),
+            Action::Reread => return self.start_reread(st),
+            Action::Compose { topic } => {
+                if !self.ai_on {
+                    need_ai(st, "Composing");
+                } else {
+                    let ability = self.ability();
+                    st.composing = true;
+                    st.pseq += 1;
+                    st.compose_seq = st.pseq;
+                    return Ok(Some(Job::Compose {
+                        seq: st.pseq,
+                        topic: topic.trim().chars().take(200).collect(),
+                        ability,
+                        focus: self.store.focus(),
+                        avoid: self.store.avoid(),
+                        vocab: self.store.top_lemmas((150.0 + ability * 22.0) as i64),
+                    }));
+                }
+            }
+            Action::FocusText { text } => {
+                if !self.ai_on {
+                    need_ai(st, "Describing a focus in your own words");
+                } else if !text.trim().is_empty() {
+                    return Ok(Some(Job::Focus { wish: text.trim().chars().take(500).collect() }));
+                }
+            }
+
+            Action::CardContinue => {
+                if st.session.as_ref().map(|s| s.phase) == Some(Phase::Card) {
+                    self.next_exercise(st);
+                }
+            }
+            Action::Spot { choice } => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                if s.phase != Phase::Spot {
+                    return Ok(None);
+                }
+                let Some(p) = s.probe.take() else { return Ok(None) };
+                let right = choice == p.correct;
+                s.probes_asked += 1;
+                s.probes_right += right as usize;
+                let _ = learner::record_probe(self.store, &p.skill, right);
+                let name = &p.options[p.correct];
+                s.note = Some((right, if right { format!("Right: {name}.") } else { format!("Not this time: this one has {name}.") }));
+                s.phase = Phase::Answering;
+            }
+            Action::Gloss { word } | Action::Parse { word } => {
+                let parse = matches!(action, Action::Parse { .. });
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                if s.phase != Phase::Answering {
+                    return Ok(None);
+                }
+                let Some(w) = s.ex.as_ref().and_then(|e| e.words.get(word)).cloned() else { return Ok(None) };
+                s.glossed.insert(word);
+                if parse {
+                    s.parsed.insert(word);
+                }
+                if w.gloss.is_empty() && self.ai_on {
+                    return Ok(Some(Job::Gloss { lemma: w.lemma, parse: w.parse }));
+                }
+            }
+            Action::Unsure { word } => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                if s.phase == Phase::Answering && s.ex.as_ref().map(|e| word < e.words.len()).unwrap_or(false) && !s.unsure.remove(&word) {
+                    s.unsure.insert(word);
+                }
+            }
+            Action::Answer { text } => return Ok(self.submit(st, &text)),
+            Action::Reveal => {
+                if let Some(s) = st.session.as_mut() {
+                    if s.phase == Phase::Answering {
+                        s.answer.clear();
+                        s.phase = Phase::SelfGrade;
+                    }
+                }
+            }
+            Action::Rate { rating, missed } => self.rate(st, rating, &missed),
+            Action::GiveUp => self.give_up(st),
+            Action::Skip => {
+                if let Some(s) = st.session.as_mut().filter(|s| matches!(s.phase, Phase::Answering | Phase::Probe | Phase::Spot)) {
+                    // A sentence skipped after looking words up still leaves those words for review.
+                    let marked: BTreeSet<usize> = s.glossed.iter().chain(s.unsure.iter()).copied().collect();
+                    for l in lemmas_at(s.ex.as_ref(), &marked) {
+                        let _ = learner::lapse_lemma(self.store, &l);
+                        if !s.stored.contains(&l) {
+                            s.stored.push(l);
+                        }
+                    }
+                    // Skipping a practice sentence unseen is weak evidence that it was too hard.
+                    if s.mode == "adaptive" && s.phase == Phase::Answering {
+                        if let Some(ex) = s.ex.as_ref().filter(|ex| ex.source == Source::Vulgate) {
+                            let _ = learner::skipped(self.store, ex);
+                        }
+                    }
+                    self.next_exercise(st);
+                }
+            }
+            Action::CancelWait => {
+                if let Some(s) = st.session.as_mut() {
+                    // A late reply is ignored through the sequence number.
+                    match s.phase {
+                        Phase::Grading => {
+                            s.seq += 1;
+                            s.phase = Phase::Answering;
+                        }
+                        Phase::AskWaiting => {
+                            s.seq += 1;
+                            s.qa.pop();
+                            s.phase = Phase::Feedback;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(p) = st.passage.as_mut() {
+                    if p.phase == PPhase::Checking {
+                        st.pseq += 1;
+                        p.seq = st.pseq;
+                        p.phase = PPhase::Questions;
+                    }
+                    p.waiting = false;
+                }
+                st.composing = false;
+            }
+            Action::Next => self.after_feedback(st),
+            Action::Retry => {
+                if let Some(s) = st.session.as_mut() {
+                    if s.phase == Phase::Feedback {
+                        s.fixes_done = true;
+                        reset_for_exercise(s, true);
+                    }
+                }
+            }
+            Action::Ask { question } => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                let q: String = question.trim().chars().take(MAX_QUESTION).collect();
+                if s.phase != Phase::Feedback || q.is_empty() {
+                    return Ok(None);
+                }
+                if !self.ai_on {
+                    need_ai(st, "Asking a question");
+                    return Ok(None);
+                }
+                let Some(ex) = s.ex.clone() else { return Ok(None) };
+                s.qa.push((q.clone(), String::new()));
+                s.seq += 1;
+                s.phase = Phase::AskWaiting;
+                s.waiting_since = paths::now();
+                return Ok(Some(Job::Ask { seq: s.seq, ex: Box::new(ex), answer: s.answer.clone(), question: q }));
+            }
+            Action::Fix { text } => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                let typed: String = text.trim().chars().take(MAX_ANSWER).collect();
+                if s.phase != Phase::Fix || typed.is_empty() {
+                    return Ok(None);
+                }
+                if let Some(f) = s.fixes.get_mut(s.fix_idx) {
+                    f.matched = f.judged && close_enough(&typed, &f.expected);
+                    f.typed = Some(typed);
+                }
+                s.phase = Phase::FixDone;
+            }
+            Action::FixNext => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                if s.phase != Phase::FixDone {
+                    return Ok(None);
+                }
+                s.fix_idx += 1;
+                if s.fix_idx < s.fixes.len() {
+                    s.phase = Phase::Fix;
+                } else {
+                    s.fixes_done = true;
+                    self.advance(st);
+                }
+            }
+            Action::FixSkip => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                if matches!(s.phase, Phase::Fix | Phase::FixDone) {
+                    s.fixes_done = true;
+                    self.advance(st);
+                }
+            }
+            Action::Probe { choice } => {
+                let Some(s) = st.session.as_mut() else { return Ok(None) };
+                if s.phase != Phase::Probe {
+                    return Ok(None);
+                }
+                let Some(p) = s.probe.as_mut() else { return Ok(None) };
+                if choice >= p.options.len() {
+                    return Ok(None);
+                }
+                p.chosen = Some(choice);
+                let right = choice == p.correct;
+                s.probes_asked += 1;
+                s.probes_right += right as usize;
+                let _ = learner::record_probe(self.store, &p.skill, right);
+                if s.mode == "warmup" {
+                    s.done += 1;
+                    s.scores.push(if right { 1.0 } else { 0.0 });
+                }
+                s.phase = Phase::ProbeDone;
+            }
+            Action::ProbeNext => {
+                if st.session.as_ref().map(|s| s.phase) == Some(Phase::ProbeDone) {
+                    self.next_exercise(st);
+                }
+            }
+            Action::End => self.finish_early(st),
+            Action::Continue => {
+                st.session = None;
+                st.passage = None;
+                if let Some(step) = self.plan().into_iter().find(|s| !s.done) {
+                    return self.run_step(st, step);
+                }
+            }
+            Action::Close => {
+                st.session = None;
+                st.passage = None;
+                st.composing = false;
+            }
+
+            Action::PGloss { pos } => return Ok(self.passage_lookup(st, pos, false)),
+            Action::PParse { pos } => return Ok(self.passage_lookup(st, pos, true)),
+            Action::PProceed => self.passage_proceed(st),
+            Action::PAnswers { answers } => {
+                let Some(p) = st.passage.as_mut() else { return Ok(None) };
+                if p.phase != PPhase::Questions || !self.ai_on {
+                    return Ok(None);
+                }
+                let n = p.questions().len();
+                p.answers = (0..n).map(|i| answers.get(i).map(|a| a.trim().chars().take(600).collect()).unwrap_or_default()).collect();
+                p.phase = PPhase::Checking;
+                p.since = paths::now();
+                st.pseq += 1;
+                p.seq = st.pseq;
+                return Ok(Some(Job::Check { seq: p.seq, sents: p.sents.clone(), qs: p.questions().to_vec(), answers: p.answers.clone() }));
+            }
+            Action::PMark { sentences } => {
+                if st.passage.as_ref().map(|p| p.phase) == Some(PPhase::Mark) {
+                    let mut v = sentences;
+                    v.sort();
+                    v.dedup();
+                    self.finish_passage(st, v);
+                }
+            }
+            Action::PFinish => {
+                let Some(p) = st.passage.as_ref() else { return Ok(None) };
+                if p.phase != PPhase::Results {
+                    return Ok(None);
+                }
+                let mut v: Vec<usize> =
+                    p.questions().iter().zip(&p.results).filter(|(_, r)| r.result != "correct").map(|(q, _)| q.sentence as usize - 1).collect();
+                v.sort();
+                v.dedup();
+                self.finish_passage(st, v);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Give up on waits whose reply has not come: the server was restarted, the request was
+    /// refused, or the connection was lost. Each falls back to what the learner can do alone.
+    pub fn expire(&self, st: &mut State) {
+        let now = paths::now();
+        if let Some(s) = st.session.as_mut() {
+            if now - s.waiting_since > WAIT_LIMIT {
+                match s.phase {
+                    Phase::Grading => {
+                        s.seq += 1;
+                        s.error = Some("The tutor did not answer in time. You can rate this one yourself.".into());
+                        s.phase = Phase::SelfGrade;
+                    }
+                    Phase::AskWaiting => {
+                        s.seq += 1;
+                        if let Some(last) = s.qa.last_mut() {
+                            last.1 = "(No answer arrived. Ask again if you like.)".into();
+                        }
+                        s.phase = Phase::Feedback;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(p) = st.passage.as_mut() {
+            if now - p.since > WAIT_LIMIT {
+                if p.questions.is_none() {
+                    p.questions = Some(Err("The questions did not arrive.".into()));
+                    if p.waiting {
+                        self.passage_proceed(st);
+                    }
+                } else if p.phase == PPhase::Checking {
+                    st.pseq += 1;
+                    p.seq = st.pseq;
+                    p.phase = PPhase::Mark;
+                    st.notice = Some("Your answers could not be checked in time. Mark the sentences you did not follow yourself.".into());
+                }
+            }
+        }
+    }
+
+    /// A request for the model was refused (the day's allowance is used up) or could not be
+    /// started: undo the wait it began, so nothing is left hanging.
+    pub fn refuse(&self, st: &mut State, job: &Job) {
+        match job {
+            Job::Questions { seq, .. } => self.complete(st, Done::Questions { seq: *seq, res: Err("offline".into()) }),
+            _ => {
+                let _ = self.act(st, Action::CancelWait);
+            }
+        }
+    }
+
+    /// Fold the result of a job into the state.
+    pub fn complete(&self, st: &mut State, done: Done) {
+        match done {
+            Done::Graded { seq, res } => self.on_graded(st, seq, res),
+            Done::Answer { seq, res } => {
+                if let Some(s) = st.session.as_mut() {
+                    if s.seq == seq && s.phase == Phase::AskWaiting {
+                        let text = res.unwrap_or_else(|e| format!("(No answer: {e})"));
+                        if let Some(last) = s.qa.last_mut() {
+                            last.1 = text;
+                        }
+                        s.phase = Phase::Feedback;
+                    }
+                }
+            }
+            Done::Questions { seq, res } => {
+                if let Some(p) = st.passage.as_mut() {
+                    if p.seq == seq && p.questions.is_none() {
+                        p.questions = Some(res);
+                        if p.waiting {
+                            self.passage_proceed(st);
+                        }
+                    }
+                }
+            }
+            Done::Checked { seq, res } => {
+                let Some(p) = st.passage.as_mut() else { return };
+                if p.seq != seq || p.phase != PPhase::Checking {
+                    return;
+                }
+                match res {
+                    Ok(r) => {
+                        p.results = r;
+                        p.phase = PPhase::Results;
+                    }
+                    Err(e) => {
+                        st.notice = Some(format!("{e} Mark the sentences you did not follow yourself."));
+                        p.phase = PPhase::Mark;
+                    }
+                }
+            }
+            Done::Composed { seq, topic, res } => {
+                // Cancelled, or superseded by a newer request.
+                if !st.composing || st.compose_seq != seq {
+                    return;
+                }
+                st.composing = false;
+                match res {
+                    Ok(list) => self.start_composed(st, &topic, list),
+                    Err(e) => st.notice = Some(e),
+                }
+            }
+            Done::Focus { res } => match res {
+                Ok(plan) => {
+                    let _ = self.store.set_focus(&plan.focus);
+                    let _ = self.store.set_avoid(&plan.avoid);
+                    st.notice = Some(plan.reply);
+                }
+                Err(e) => st.notice = Some(e),
+            },
+            Done::Gloss { lemma, res } => {
+                if let Ok(g) = res {
+                    let _ = self.store.cache_gloss(&lemma, &g);
+                    if let Some(ex) = st.session.as_mut().and_then(|s| s.ex.as_mut()) {
+                        for w in ex.words.iter_mut().filter(|w| w.lemma == lemma && w.gloss.is_empty()) {
+                            w.gloss = g.clone();
+                        }
+                    }
+                    if let Some(p) = st.passage.as_mut() {
+                        for w in p.sents.iter_mut().flat_map(|e| e.words.iter_mut()).filter(|w| w.lemma == lemma && w.gloss.is_empty()) {
+                            w.gloss = g.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- views
+
+    /// The state as the client sees it. Answers stay on the server until they are earned.
+    pub fn view(&self, st: &State) -> Value {
+        json!({
+            "session": st.session.as_ref().map(|s| self.session_view(s)),
+            "passage": st.passage.as_ref().map(|p| self.passage_view(p)),
+            "notice": st.notice,
+            "composing": st.composing,
+            "ai": self.ai_on,
+            "answer_mode": self.answer_mode,
+        })
+    }
+
+    fn session_view(&self, s: &Session) -> Value {
+        let open = matches!(s.phase, Phase::SelfGrade | Phase::Feedback | Phase::AskWaiting);
+        let known = &s.new_words;
+        let exercise = s.ex.as_ref().filter(|_| s.phase != Phase::Card && s.phase != Phase::Summary).map(|ex| {
+            let words: Vec<Value> = ex
+                .words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    let g = open || s.glossed.contains(&i);
+                    let p = open || s.parsed.contains(&i);
+                    json!({
+                        "form": w.form,
+                        "glue": w.glue,
+                        "gloss": g.then(|| w.gloss.clone()),
+                        "lemma": g.then(|| w.lemma.clone()),
+                        "parse": p.then(|| w.parse.clone()),
+                        "glossed": s.glossed.contains(&i),
+                        "unsure": s.unsure.contains(&i),
+                        "new": known.contains(&w.lemma),
+                    })
+                })
+                .collect();
+            json!({
+                "source": ex.source,
+                "id": ex.id,
+                "citation": ex.citation,
+                "context": ex.context,
+                "difficulty": ex.difficulty,
+                "words": words,
+                "reference": open.then(|| ex.reference.clone()),
+                "skills": open.then(|| ex.skills.iter().map(|k| skills::skill_name(k).to_string()).collect::<Vec<_>>()),
+                "new_words": s.new_words.len(),
+            })
+        });
+        let probe = s.probe.as_ref().map(|p| {
+            json!({
+                "question": p.question, "options": p.options, "word": p.word, "chosen": p.chosen,
+                "correct": p.chosen.map(|_| p.correct),
+            })
+        });
+        let fix = s.fixes.get(s.fix_idx).filter(|_| matches!(s.phase, Phase::Fix | Phase::FixDone)).map(|f| {
+            json!({
+                "index": s.fix_idx, "count": s.fixes.len(), "tokens": f.tokens, "latin": f.latin, "whole": f.whole,
+                "typed": f.typed, "matched": f.matched, "judged": f.judged, "expected": f.typed.as_ref().map(|_| f.expected.clone()),
+            })
+        });
+        let summary = (s.phase == Phase::Summary).then(|| {
+            let plan = self.plan();
+            let next = plan.iter().find(|st| !st.done).map(Step::json);
+            let offer = learner::recommend(self.store).map(|r| json!({"title": r.title(), "reason": r.reason()}));
+            let avg = if s.scores.is_empty() { 0.0 } else { s.scores.iter().sum::<f64>() / s.scores.len() as f64 };
+            json!({
+                "average": avg, "scores": s.scores, "start_level": s.start_ability, "level": self.ability(),
+                "level_label": learner::level_label(self.ability()),
+                "cefr": learner::cefr(self.store),
+                "learned": s.learned, "stored": s.stored.iter().map(|l| json!({"lemma": l, "gloss": self.store.gloss(l)})).collect::<Vec<_>>(),
+                "probes_right": s.probes_right, "probes_asked": s.probes_asked, "next": next, "offer": offer,
+            })
+        });
+        json!({
+            "mode": s.mode, "label": s.label, "target": s.target, "done": s.done, "phase": s.phase,
+            "card": s.card.as_ref().filter(|_| s.phase == Phase::Card).map(|c| json!({
+                "title": c.title, "text": c.text,
+                "example": c.example.as_ref().map(|e| json!({"latin": e.text, "citation": e.citation, "translation": e.reference})),
+            })),
+            "exercise": exercise,
+            "probe": probe,
+            "note": s.note.as_ref().map(|n| json!({"right": n.0, "text": n.1})),
+            "answer": s.answer,
+            "grade": s.grade.as_ref().filter(|_| !matches!(s.phase, Phase::Answering | Phase::Grading)),
+            "self_score": s.self_score,
+            "applied": s.applied,
+            "qa": s.qa.iter().map(|(q, a)| json!({"q": q, "a": a})).collect::<Vec<_>>(),
+            "fix": fix,
+            "has_fixes": !s.retry && !s.fixes_done && !s.fixes.is_empty(),
+            "retry": s.retry, "gave_up": s.gave_up, "error": s.error,
+            "summary": summary,
+        })
+    }
+
+    fn passage_view(&self, p: &Passage) -> Value {
+        let open = p.phase == PPhase::Results;
+        let mut pos = 0usize;
+        let sents: Vec<Value> = p
+            .sents
+            .iter()
+            .enumerate()
+            .map(|(i, ex)| {
+                let words: Vec<Value> = ex
+                    .words
+                    .iter()
+                    .map(|w| {
+                        let (g, pr) = (p.glossed.contains(&pos), p.parsed.contains(&pos));
+                        let v = json!({
+                            "pos": pos, "form": w.form, "glue": w.glue, "glossed": g,
+                            "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "parse": pr.then(|| w.parse.clone()),
+                        });
+                        pos += 1;
+                        v
+                    })
+                    .collect();
+                json!({"n": i + 1, "citation": ex.citation, "words": words, "reference": open.then(|| ex.reference.clone())})
+            })
+            .collect();
+        let questions: Vec<Value> = p.questions().iter().map(|q| json!({"question": q.question, "sentence": q.sentence})).collect();
+        let results: Vec<Value> = p
+            .questions()
+            .iter()
+            .zip(&p.results)
+            .enumerate()
+            .map(|(i, (q, r))| {
+                json!({"question": q.question, "sentence": q.sentence, "yours": p.answers.get(i), "model": q.answer, "result": r.result, "comment": r.comment})
+            })
+            .collect();
+        json!({
+            "title": p.title, "phase": p.phase, "sentences": sents, "questions": questions, "results": results,
+            "waiting": p.waiting, "reread": p.reread, "lookups": p.glossed.len(),
+        })
+    }
+
+    // ---------------------------------------------------------------- pages
+
+    /// The home page: placement, today's plan, the activity chart and the headline numbers.
+    pub fn today(&self, st: &State) -> Value {
+        // A new learner starts at the bottom, with no placement to choose.
+        if self.store.ability().is_none() {
+            let _ = self.store.set_ability(learner::START_LEVEL);
+        }
+        let ability = self.store.ability();
+        let plan = self.plan();
+        let now = paths::now();
+        let today = self.store.day_of(now);
+        let mut counts: HashMap<i64, i64> = HashMap::new();
+        for (ts, _, _, _) in self.store.attempts_since(now - 372 * DAY) {
+            *counts.entry(self.store.day_of(ts)).or_default() += 1;
+        }
+        let mut streak = 0;
+        let mut day = if counts.contains_key(&today) { today } else { today - 1 };
+        while counts.contains_key(&day) {
+            streak += 1;
+            day -= 1;
+        }
+        let cov = self.store.coverage();
+        let active = st
+            .session
+            .as_ref()
+            .filter(|s| s.phase != Phase::Summary)
+            .map(|s| json!({"kind": "session", "label": s.label, "done": s.done, "target": s.target}))
+            .or_else(|| st.passage.as_ref().map(|p| json!({"kind": "passage", "label": p.title})));
+        json!({
+            "level": ability.unwrap_or(learner::START_LEVEL),
+            "level_label": learner::level_label(ability.unwrap_or(learner::START_LEVEL)),
+            "cefr": learner::cefr(self.store),
+            "plan": plan.iter().map(Step::json).collect::<Vec<_>>(),
+            "all_done": plan.iter().all(|s| s.done),
+            "streak": streak,
+            "today": today,
+            "today_count": counts.get(&today).copied().unwrap_or(0),
+            "activity": counts.iter().map(|(d, n)| json!([d, n])).collect::<Vec<_>>(),
+            "year_total": counts.values().sum::<i64>(),
+            "steps_done": plan.iter().filter(|s| s.done).count(),
+            "due": select::reviews_waiting(self.store),
+            "tracked_words": self.store.lemmas_tracked(),
+            "coverage": {"known": cov.known, "total": cov.total, "of_text": cov.of_text, "shown": cov.evidenced, "shown_of_text": cov.evidenced_of_text},
+            "active": active,
+            "notice": st.notice,
+            "ai": self.ai_on,
+        })
+    }
+
+    /// Words in the review schedule.
+    pub fn words(&self) -> Value {
+        // Anything due by the end of the learner's day is due now.
+        let now = self.store.day_end();
+        let words = self.store.tracked_words();
+        let due = words.iter().filter(|w| w.due <= now).count();
+        json!({"now": now, "due": due, "words": words})
+    }
+
+    /// The drill page: confusable pairs and single skills, with how each stands.
+    pub fn skills(&self) -> Value {
+        let counts = self.store.skill_counts(&self.store.scope());
+        let states = self.store.skill_states();
+        let (focus, avoid) = (self.store.focus(), self.store.avoid());
+        let count = |id: &str| counts.get(id).copied().unwrap_or(0);
+        let rec = learner::recommend(self.store);
+        json!({
+            "recommended": rec.as_ref().map(|r| json!({"title": r.title(), "reason": r.reason(), "tag": r.tag(), "contrast": r.contrast.is_some()})),
+            "contrasts": CONTRASTS.iter().map(|c| json!({"id": c.id, "name": c.name, "count": count(c.a).min(count(c.b)), "card": c.card})).collect::<Vec<_>>(),
+            "skills": SKILLS.iter().map(|s| {
+                let st = states.get(s.id);
+                json!({
+                    "id": s.id, "name": s.name, "group": s.group, "tagged": s.tagged, "card": s.card, "count": count(s.id),
+                    "status": learner::status_now(st).label(),
+                    "mastery": learner::mastery(st, paths::now()),
+                    "ok": st.map(|x| x.ok).unwrap_or(0.0), "bad": st.map(|x| x.bad).unwrap_or(0.0),
+                    "focus": focus.iter().any(|f| f == s.id), "avoid": avoid.iter().any(|f| f == s.id),
+                })
+            }).collect::<Vec<_>>(),
+            "ai": self.ai_on,
+        })
+    }
+
+    /// Put a skill on, or take it off, the focus or avoid list.
+    pub fn toggle_skill(&self, id: &str, list: &str) -> Result<()> {
+        if skills::skill(id).is_none() {
+            bail!("unknown skill");
+        }
+        let (mut focus, mut avoid) = (self.store.focus(), self.store.avoid());
+        if list == "clear" {
+            focus.retain(|s| s != id);
+            avoid.retain(|s| s != id);
+        } else {
+            let (on, off) = if list == "focus" { (&mut focus, &mut avoid) } else { (&mut avoid, &mut focus) };
+            if let Some(p) = on.iter().position(|s| s == id) {
+                on.remove(p);
+            } else {
+                on.push(id.to_string());
+                off.retain(|s| s != id);
+            }
+        }
+        self.store.set_focus(&focus)?;
+        self.store.set_avoid(&avoid)
+    }
+
+    /// Books, where the learner is in each, and which are chosen as sources.
+    /// Books in the order worth reading them, how hard each is for this learner, where the
+    /// learner is in each, and which are chosen as sources for practice.
+    pub fn books(&self) -> Value {
+        let scope = self.store.scope();
+        let path = self.store.reading_path();
+        let hard = self.store.book_difficulty();
+        let last = self.store.last_book();
+        let level = self.ability();
+        let recommended = self.store.recommended_book().map(|b| b.id);
+        json!({
+            "label": self.store.scope_label(&scope),
+            "sentences": self.store.count_scope(&scope),
+            "last_book": last,
+            "recommended": recommended,
+            "reread_due": self.store.reread_due().and_then(|(_, first, _)| self.store.load(Source::Vulgate, first).ok()).map(|e| e.citation),
+            "books": path.iter().map(|b| {
+                let item = scope.items.iter().find(|i| i.book_id == b.id);
+                let mark = self.store.bookmark(b.id);
+                let read: i64 = mark.map(|m| self.store.corpus.query_row("SELECT count(*) FROM sentences WHERE book_id=?1 AND id <= ?2", rusqlite::params![b.id, m], |r| r.get(0)).unwrap_or(0)).unwrap_or(0);
+                let difficulty = hard.get(&b.id).copied().unwrap_or(50.0);
+                // Reading allows lookups, so a book can be well above the level and still be readable.
+                let fit = if difficulty <= level + 18.0 { "comfortable" } else if difficulty <= level + 36.0 { "a stretch" } else { "hard for now" };
+                json!({
+                    "id": b.id, "name": b.name, "chapters": b.chapters, "sentences": b.sentences,
+                    "selected": item.is_some(), "from": item.map(|i| i.from).unwrap_or(1), "to": item.map(|i| i.to).unwrap_or(b.chapters),
+                    "place": mark.and_then(|m| self.store.load(Source::Vulgate, m).ok()).map(|e| e.citation),
+                    "read": read,
+                    "difficulty": difficulty,
+                    "fit": fit,
+                    "partial": b.sentences < 150,
+                    "finished": self.store.book_finished(b.id),
+                })
+            }).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn set_scope(&self, items: Vec<ScopeItem>) -> Result<()> {
+        let books = self.store.books()?;
+        let mut clean: Vec<ScopeItem> = items
+            .into_iter()
+            .filter_map(|i| {
+                let b = books.iter().find(|b| b.id == i.book_id)?;
+                let from = i.from.clamp(1, b.chapters);
+                Some(ScopeItem { book_id: b.id, from, to: i.to.clamp(from, b.chapters) })
+            })
+            .collect();
+        clean.sort_by_key(|i| i.book_id);
+        clean.dedup_by_key(|i| i.book_id);
+        // Every book in full is the same as no restriction.
+        if clean.len() == books.len() && clean.iter().all(|i| i.from == 1 && books.iter().any(|b| b.id == i.book_id && b.chapters == i.to)) {
+            clean.clear();
+        }
+        self.store.set_scope(&Scope { items: clean })
+    }
+
+    /// Level, vocabulary, skills and the week in review.
+    pub fn progress(&self) -> Value {
+        let now = paths::now();
+        let ability = self.ability();
+        let cov = self.store.coverage();
+        let states = self.store.skill_states();
+        let week = self.store.attempts_since(now - 7 * DAY);
+        let counted: Vec<f64> = week.iter().filter(|a| a.3).map(|a| a.2).collect();
+        let mut days: Vec<i64> = week.iter().map(|a| self.store.day_of(a.0)).collect();
+        days.sort();
+        days.dedup();
+        let learned = self.store.scalar("SELECT count(*) FROM vocab WHERE user_id=?1 AND ok >= 3 AND last_ts >= ?2", vals![now - 7 * DAY]);
+        let stored = self.store.scalar("SELECT count(*) FROM lemma_state WHERE user_id=?1 AND last_ts >= ?2", vals![now - 7 * DAY]);
+        let probes = self.store.uq("SELECT count(*), CAST(coalesce(sum(correct), 0) AS BIGINT) FROM probes WHERE user_id=?1 AND ts >= ?2", vals![now - 7 * DAY]);
+        let rec = learner::recommend(self.store);
+        let mut tally: HashMap<&str, usize> = HashMap::new();
+        for s in SKILLS {
+            *tally.entry(learner::status_now(states.get(s.id)).label()).or_default() += 1;
+        }
+        let mut recent = self.store.recent_scores(30);
+        recent.reverse();
+        json!({
+            "level": ability, "level_label": learner::level_label(ability),
+            "cefr": learner::cefr(self.store),
+            "attempts": self.store.counted_attempts(),
+            "coverage": {"known": cov.known, "total": cov.total, "of_text": cov.of_text, "shown": cov.evidenced, "shown_of_text": cov.evidenced_of_text},
+            "tracked_words": self.store.lemmas_tracked(),
+            "recent_scores": recent,
+            "statuses": tally,
+            "skills": SKILLS.iter().map(|s| {
+                let st = states.get(s.id);
+                json!({"id": s.id, "name": s.name, "group": s.group, "tagged": s.tagged, "status": learner::status_now(st).label(),
+                       "mastery": learner::mastery(st, now),
+                       "ok": st.map(|x| x.ok).unwrap_or(0.0), "bad": st.map(|x| x.bad).unwrap_or(0.0)})
+            }).collect::<Vec<_>>(),
+            "week": {
+                "sentences": week.iter().filter(|a| a.1 != "reading").count(),
+                "passages": week.iter().filter(|a| a.1 == "reading").count(),
+                "average": if counted.is_empty() { Value::Null } else { json!(counted.iter().sum::<f64>() / counted.len() as f64) },
+                "days": days.len(),
+                "words_learned": learned,
+                "words_stored": stored,
+                "checks": probes.first().map(|r| r.i(0)).unwrap_or(0),
+                "checks_right": probes.first().map(|r| r.i(1)).unwrap_or(0),
+                "focus": rec.map(|r| json!({"title": r.title(), "reason": r.reason()})),
+            },
+        })
+    }
+
+    /// Go back to the bottom of A1, keeping the history of what was done. Whatever is in
+    /// progress is closed, since it was chosen for the old level.
+    pub fn restart_level(&self, st: &mut State) -> Result<()> {
+        self.store.set_ability(learner::START_LEVEL)?;
+        st.session = None;
+        st.passage = None;
+        st.notice = Some("Your level is back at the start of A1. The sentences will be short and simple again, and get harder as you do.".into());
+        Ok(())
+    }
+
+    pub fn settings(&self) -> Value {
+        json!({
+            "session_length": self.session_length, "passage_length": self.passage_length, "answer_mode": self.answer_mode,
+            "passages_per_day": self.passages_per_day, "practice_goal": self.practice_goal,
+            "level": self.ability(), "level_label": learner::level_label(self.ability()), "ai": self.ai_on,
+            "cefr": learner::cefr(self.store),
+            "focus": self.store.focus().iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>(),
+            "avoid": self.store.avoid().iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn set_settings(&self, v: &Value) -> Result<()> {
+        if let Some(n) = v["session_length"].as_u64() {
+            self.store.set_pref("session_length", &n.clamp(3, 30).to_string())?;
+        }
+        if let Some(n) = v["passages_per_day"].as_u64() {
+            self.store.set_pref("passages_per_day", &n.clamp(1, 6).to_string())?;
+        }
+        if let Some(n) = v["practice_goal"].as_u64() {
+            self.store.set_pref("practice_goal", &n.clamp(3, 20).to_string())?;
+        }
+        if let Some(n) = v["passage_length"].as_u64() {
+            self.store.set_pref("passage_length", &n.clamp(3, 12).to_string())?;
+        }
+        if let Some(m) = v["answer_mode"].as_str() {
+            self.store.set_pref("answer_mode", if m == "quick" { "quick" } else { "typed" })?;
+        }
+        if let Some(l) = v["level"].as_f64() {
+            // Placement: only the offered starting points are accepted.
+            if PLACEMENTS.iter().any(|p| (p.2 - l).abs() < 1e-6) {
+                self.store.set_ability(l)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lemmas_at(ex: Option<&Exercise>, idx: &BTreeSet<usize>) -> Vec<String> {
+    let Some(ex) = ex else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for &i in idx {
+        if let Some(w) = ex.words.get(i) {
+            if !out.contains(&w.lemma) {
+                out.push(w.lemma.clone());
+            }
+        }
+    }
+    out
+}
+
+fn reset_for_exercise(s: &mut Session, retry: bool) {
+    if !retry {
+        s.glossed.clear();
+        s.parsed.clear();
+        s.unsure.clear();
+        s.note = None;
+    }
+    s.retry = retry;
+    s.gave_up = false;
+    s.grade = None;
+    s.self_score = None;
+    s.applied = None;
+    s.answer.clear();
+    s.qa.clear();
+    s.probe = None;
+    s.error = None;
+    s.seq += 1;
+    s.phase = Phase::Answering;
+}

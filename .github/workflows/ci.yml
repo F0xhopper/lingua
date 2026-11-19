@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  # Also run by the deploy workflow, before anything is released.
+  workflow_call:
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The sentence database is built from downloaded sources; keep it between runs.
+      - uses: actions/cache@v4
+        id: corpus
+        with:
+          path: ~/.local/share/lingua
+          key: corpus-${{ hashFiles('src/corpus.rs', 'src/skills.rs') }}
+      - if: steps.corpus.outputs.cache-hit != 'true'
+        run: cargo run -- build-corpus
+      # The tests fail, not skip, if the corpus is missing.
+      - run: cargo test
+      - name: The same web tests against Postgres
+        run: cargo test web_tests
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build

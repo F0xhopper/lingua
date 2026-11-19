@@ -91,7 +91,7 @@ Pushing to `main` releases everything:
 
 The workflow runs the tests first (`ci.yml`), applies migrations before releasing the API (which checks at start that every table exists), and only redeploys the parts whose files changed. It needs three repository secrets (`FLY_API_TOKEN`, `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`) and two variables (`SUPABASE_PROJECT_REF`, and `DEPLOY_ENABLED=true` once the secrets are in place; until then it only runs the tests).
 
-The Fly.io app is defined in `fly.toml`: one small machine in London that stops when idle. Its secrets (`DATABASE_URL`, `ANTHROPIC_API_KEY`, `ALLOWED_EMAILS`, `SUPABASE_URL`, `ALLOWED_ORIGINS`) are set with `fly secrets set`. The hosted web app calls the API directly (`NEXT_PUBLIC_API_URL`), so a slow grading request is not cut off by a proxy.
+The Fly.io app is defined in `fly.toml`: one small machine in Dublin (beside the database) that stops when idle. Its secrets (`DATABASE_URL`, `ANTHROPIC_API_KEY`, `ALLOWED_EMAILS`, `SUPABASE_URL`, `ALLOWED_ORIGINS`) are set with `fly secrets set`. The hosted web app calls the API directly (`NEXT_PUBLIC_API_URL`), so a slow grading request is not cut off by a proxy.
 
 ## What you can do
 

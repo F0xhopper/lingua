@@ -521,7 +521,38 @@ fn reading_a_passage_keeps_the_place_and_schedules_it_to_be_read_again() {
     let t = Engine::new(&s, false).today(&State::default());
     assert!(t["plan"].as_array().unwrap().iter().any(|st| st["kind"] == "read" && st["done"] == false && st["reason"] == "1 of 2 read today"));
     assert_eq!(t["today_count"], 1, "the passage counts as activity");
+
+    // When those are translated, the passage comes back to be read through once more:
+    // every word opens freely and the English is there, and nothing more is stored.
+    let tracked = s.lemmas_tracked();
+    for _ in 0..2 {
+        act(&s, r, Action::Reveal);
+        act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+        act(&s, r, Action::Next);
+    }
+    let v = Engine::new(&s, false).view(&State::load(&s));
+    assert_eq!(v["passage"]["phase"], "again", "{}", phase(&v));
+    assert_eq!(phase(&v), "summary", "the summary waits behind the read-through");
+    assert_eq!(v["passage"]["sentences"].as_array().unwrap().len(), 4);
+    assert!(v["passage"]["sentences"].as_array().unwrap().iter().all(|x| x["reference"].is_string()));
+    assert!(v["passage"]["sentences"][3]["words"][0]["gloss"].is_string() && v["passage"]["sentences"][3]["words"][0]["parse"].is_string());
+    act(&s, r, Action::PGloss { pos: 0 });
+    assert_eq!(s.lemmas_tracked(), tracked);
+    let (_, v) = act(&s, r, Action::PDone);
+    assert!(v["passage"].is_null());
+    assert_eq!(phase(&v), "summary");
     act(&s, r, Action::Close);
+
+    // Leaving the translations untouched still ends with the read-through.
+    act(&s, r, Action::Read { book_id: Some(book) });
+    act(&s, r, Action::PProceed);
+    act(&s, r, Action::PMark { sentences: vec![] });
+    let (_, v) = act(&s, r, Action::End);
+    assert!(v["session"].is_null());
+    assert_eq!(v["passage"]["phase"], "again");
+    let (_, v) = act(&s, r, Action::PDone);
+    assert!(v["passage"].is_null() && v["notice"].as_str().unwrap().contains("Passage read"));
+    s.ux("DELETE FROM rereads WHERE user_id=?1 AND first_id > (SELECT min(first_id) FROM rereads WHERE user_id=?1)", vals![]).unwrap();
 
     // Three days on it is offered again; rereading has no questions and moves no bookmark.
     assert!(s.reread_due().is_none());
@@ -546,7 +577,7 @@ fn passage_questions_arrive_in_the_background_and_decide_what_is_translated() {
     let book = s.books().unwrap()[0].id;
     let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
     let Some(Job::Questions { seq, n, .. }) = job else { panic!("expected a questions job") };
-    assert!((2..=4).contains(&n));
+    assert_eq!(n, 3, "about three sentences in four are asked about");
     // The learner finishes reading before the questions are ready.
     let (_, v) = act_ai(&s, r, Action::PProceed);
     assert_eq!(v["passage"]["phase"], "reading");
@@ -565,11 +596,18 @@ fn passage_questions_arrive_in_the_background_and_decide_what_is_translated() {
     let res = vec![PResult { result: "correct".into(), comment: "Yes.".into() }, PResult { result: "wrong".into(), comment: "No.".into() }];
     let v = complete(&s, r, Done::Checked { seq, res: Ok(res) });
     assert_eq!(v["passage"]["phase"], "results");
-    assert_eq!(v["passage"]["results"][1]["model"], "It");
-    assert!(v["passage"]["sentences"][0]["reference"].is_string());
-    let (_, v) = act_ai(&s, r, Action::PFinish);
+    // What was understood is confirmed with its English and the model answer. What was
+    // missed, or never asked about, keeps both back: it may be about to be translated.
+    assert_eq!((v["passage"]["results"][0]["model"].clone(), v["passage"]["results"][0]["comment"].clone()), (json!("He"), json!("Yes.")));
+    assert!(v["passage"]["results"][1]["model"].is_null() && v["passage"]["results"][1]["comment"].is_null());
+    let sents = v["passage"]["sentences"].as_array().unwrap();
+    assert!(sents[0]["reference"].is_string() && sents[2]["reference"].is_null() && sents[1]["reference"].is_null());
+    assert_eq!((sents[0]["asked"].clone(), sents[1]["asked"].clone(), sents[2]["asked"].clone()), (json!(true), json!(false), json!(true)));
+    // The learner adds a sentence nobody asked about: it is translated too.
+    let (_, v) = act_ai(&s, r, Action::PFinish { unsure: vec![1, 99] });
     assert_eq!(v["session"]["mode"], "passage");
-    assert_eq!(v["session"]["target"], 1, "only the sentence whose question was missed");
+    assert_eq!(v["session"]["target"], 2, "the sentence whose question was missed, and the one the learner was unsure of");
+    assert!(v["passage"].is_null());
 }
 
 #[test]
@@ -1631,7 +1669,7 @@ fn skipping_and_wrong_passage_answers_both_count_for_something() {
     let Some(Job::Check { seq, .. }) = job else { panic!() };
     let bad_before = s.skill_states().get(&skill).map(|x| x.bad).unwrap_or(0.0);
     complete(&s, r, Done::Checked { seq, res: Ok(vec![PResult { result: "wrong".into(), comment: "No.".into() }]) });
-    act_ai(&s, r, Action::PFinish);
+    act_ai(&s, r, Action::PFinish { unsure: vec![] });
     let bad_after = s.skill_states().get(&skill).map(|x| x.bad).unwrap_or(0.0);
     assert!(bad_after > bad_before, "{bad_before} -> {bad_after}");
     assert!(bad_after - bad_before <= 0.3 + 1e-9, "at most the weight of one weak miss");

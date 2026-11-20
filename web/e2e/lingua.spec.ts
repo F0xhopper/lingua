@@ -169,6 +169,20 @@ test("reading: look a word up, mark what was not followed, and translate only th
   await expect(page.getByText("From the passage: 2 to translate, one as a check")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
 
+  // It ends with the passage once more: the English is there to be shown, and every word opens.
+  await expect(page.getByText("Once more, to finish")).toBeVisible();
+  await expect(sentences).toHaveCount(4);
+  const english = page.locator(".leaf p.text-muted");
+  await expect(english).toHaveCount(0);
+  await page.getByLabel("Show the English under each sentence").check();
+  await expect(english).toHaveCount(4);
+  await sentences.nth(2).locator(".word").first().click();
+  await expect(page.locator(".inset").getByText("—")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Meaning" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByText("Passage read. Your place is kept.")).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+
   // The place is kept and the book is now the one being read.
   await open(page, "Read");
   await expect(mark.getByText("Reading", { exact: true })).toBeVisible();
@@ -445,6 +459,7 @@ test("the day starts with reading: one button opens the recommended book, and th
   // One sentence is asked for as a check on that.
   await expect(page.getByText("From the passage: one to translate, as a check")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
+  await page.getByRole("button", { name: "Done" }).click();
   await expect(page.getByRole("list").getByText("1 of 2 read today")).toBeVisible();
 
   // The Read page shows where you are, and the books in order of difficulty.

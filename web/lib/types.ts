@@ -130,10 +130,13 @@ export interface SessionView {
 
 export interface PassageView {
   title: string;
-  phase: "reading" | "questions" | "checking" | "results" | "mark";
-  sentences: { n: number; citation: string; words: WordView[]; reference: string | null }[];
+  /** "again" is the last read-through, once the passage has been worked through. */
+  phase: "reading" | "questions" | "checking" | "results" | "mark" | "again";
+  /** `reference` is held back for a sentence that may still be translated. `asked` is true when a question was put about it. */
+  sentences: { n: number; citation: string; words: WordView[]; reference: string | null; asked: boolean }[];
   questions: { question: string; sentence: number }[];
-  results: { question: string; sentence: number; yours: string; model: string; result: "correct" | "partial" | "wrong"; comment: string }[];
+  /** The model answer and the comment come only with a right answer: otherwise they would give the sentence away. */
+  results: { question: string; sentence: number; yours: string; model: string | null; result: "correct" | "partial" | "wrong"; comment: string | null }[];
   waiting: boolean;
   reread: boolean;
   lookups: number;
@@ -337,7 +340,8 @@ export type Action =
   | { type: "rate"; rating: number; missed: number[] }
   | { type: "ask"; question: string }
   | { type: "p_gloss" | "p_parse"; pos: number }
-  | { type: "p_proceed" | "p_finish" }
+  | { type: "p_proceed" | "p_done" }
+  | { type: "p_finish"; unsure: number[] }
   | { type: "p_answers"; answers: string[] }
   | { type: "p_mark"; sentences: number[] };
 

@@ -18,8 +18,14 @@ export function Passage({ p }: { p: PassageView }) {
   const working = busy !== null;
   const [answers, setAnswers] = useState<string[]>([]);
   const [marked, setMarked] = useState<Set<number>>(new Set());
+  const [english, setEnglish] = useState(false);
 
   const reading = p.phase === "reading" || p.phase === "questions";
+  const again = p.phase === "again";
+  // After the questions, a sentence nobody asked about can still be marked as not followed.
+  const unasked = p.phase === "results" ? p.sentences.filter((s) => !s.asked) : [];
+  const markable = (i: number) => p.phase === "mark" || (p.phase === "results" && !p.sentences[i].asked);
+  const missed = p.results.filter((r) => r.result !== "correct").length;
   const toggle = (i: number) =>
     setMarked((m) => {
       const n = new Set(m);
@@ -32,13 +38,15 @@ export function Passage({ p }: { p: PassageView }) {
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
           <div className="label mb-1 flex items-center gap-1.5">
-            <Pilcrow size={11} style={{ color: "var(--tone-line)" }} /> {p.reread ? "Reading again" : "Reading"}
+            <Pilcrow size={11} style={{ color: "var(--tone-line)" }} /> {again ? "Once more, to finish" : p.reread ? "Reading again" : "Reading"}
           </div>
           <h1 className="title !text-[24px]">{p.title}</h1>
         </div>
-        <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "close" })} disabled={working}>
-          Leave
-        </button>
+        {!again && (
+          <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "close" })} disabled={working}>
+            Leave
+          </button>
+        )}
       </div>
 
       {p.phase === "reading" && (
@@ -46,7 +54,7 @@ export function Passage({ p }: { p: PassageView }) {
           <ul>
             <li>Read the passage through for its meaning. Do not translate it word by word.</li>
             <li>Tap any word for its <b>Meaning</b> or its <b>Parse</b>. Looking a word up is free here, and stores it for review.</li>
-            <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : "Afterwards you answer a few questions in English, or mark what you did not follow, and translate only those sentences."}</li>
+            <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : "Afterwards you answer a few questions in English, or mark what you did not follow, and translate only those sentences. Then you read the passage once more, with its English to hand."}</li>
           </ul>
         </Guide>
       )}
@@ -54,7 +62,7 @@ export function Passage({ p }: { p: PassageView }) {
       <div className="leaf space-y-4">
         {p.sentences.map((s, i) => (
           <div key={s.n} className="cited grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2" data-cite={s.citation}>
-            {p.phase === "mark" ? (
+            {markable(i) ? (
               <button
                 className="btn btn-icon !h-7 !w-7 mt-1"
                 onClick={() => toggle(i)}
@@ -78,7 +86,7 @@ export function Passage({ p }: { p: PassageView }) {
                 onGloss={reading ? (wi) => act({ type: "p_gloss", pos: s.words[wi].pos! }) : undefined}
                 onParse={reading ? (wi) => act({ type: "p_parse", pos: s.words[wi].pos! }) : undefined}
               />
-              {s.reference && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
+              {s.reference && (!again || english) && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
             </div>
           </div>
         ))}
@@ -167,23 +175,52 @@ export function Passage({ p }: { p: PassageView }) {
                     <span className="label mr-2">You</span>
                     {r.yours || "(no answer)"}
                   </p>
-                  <p className="mt-0.5 text-[13.5px]">
-                    <span className="label mr-2">Answer</span>
-                    {r.model}
-                  </p>
-                  <p className="mt-2 text-[13px] text-muted">{r.comment}</p>
+                  {r.model !== null ? (
+                    <>
+                      <p className="mt-0.5 text-[13.5px]">
+                        <span className="label mr-2">Answer</span>
+                        {r.model}
+                      </p>
+                      <p className="mt-2 text-[13px] text-muted">{r.comment}</p>
+                    </>
+                  ) : (
+                    <p className="mt-2 text-[13px] text-muted">The answer is kept back: you translate this sentence next, and see it then.</p>
+                  )}
                 </div>
               ))}
             </div>
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-[13.5px] text-muted">
-                {p.results.every((r) => r.result === "correct") ? "You followed all of it." : "The sentences you missed come next, to translate in full."}
+            {unasked.length > 0 && (
+              <p className="text-[13.5px] text-muted">
+                No question was asked about {unasked.length === 1 ? "sentence" : "sentences"} {unasked.map((s) => s.n).join(", ")}. If you did not follow {unasked.length === 1 ? "it" : "one"}, tap its number above and it will be translated too.
+                {marked.size > 0 && ` ${plural(marked.size, "sentence")} marked.`}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="max-w-[52ch] text-[13.5px] text-muted">
+                {missed + marked.size === 0
+                  ? "You followed all of it. One more read through, and it is done."
+                  : `${plural(missed + marked.size, "sentence")} to translate in full, then the whole passage once more with its English.`}
               </span>
-              <button className="btn btn-primary" onClick={() => act({ type: "p_finish" })} disabled={working}>
+              <button className="btn btn-primary" onClick={() => act({ type: "p_finish", unsure: [...marked] })} disabled={working}>
                 Continue <ArrowRight size={15} />
               </button>
             </div>
           </>
+        )}
+
+        {again && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="max-w-[52ch]">
+              <p className="text-[13.5px] text-muted">Read it through once more, now that you have worked through it. This is the reading that sticks. Every word opens freely, and nothing more is stored.</p>
+              <label className="mt-3 flex cursor-pointer items-center gap-2 text-[13.5px]">
+                <input type="checkbox" checked={english} onChange={(e) => setEnglish(e.target.checked)} className="accent-[var(--primary)]" />
+                Show the English under each sentence
+              </label>
+            </div>
+            <button className="btn btn-primary btn-lg" onClick={() => act({ type: "p_done" })} disabled={working}>
+              Done <ArrowRight size={15} />
+            </button>
+          </div>
         )}
 
         {p.phase === "mark" && (

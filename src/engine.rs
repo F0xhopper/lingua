@@ -42,6 +42,9 @@ pub enum PPhase {
     Checking,
     Results,
     Mark,
+    /// The passage once more at the end, now that it has been worked through, with the
+    /// English there to be shown.
+    Again,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -123,6 +126,9 @@ pub struct Session {
     /// When writing Latin: true once the learner has asked to see the words to use.
     #[serde(default)]
     pub bank: bool,
+    /// The passage these sentences came from, to be read through once more when they are done.
+    #[serde(default)]
+    pub after: Option<Box<Passage>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -265,7 +271,14 @@ pub enum Action {
     PProceed,
     PAnswers { answers: Vec<String> },
     PMark { sentences: Vec<usize> },
-    PFinish,
+    /// Leave the results. `unsure` are sentences no question was asked about that the
+    /// learner did not follow: they are translated along with the ones answered wrongly.
+    PFinish {
+        #[serde(default)]
+        unsure: Vec<usize>,
+    },
+    /// The last read-through is finished.
+    PDone,
 }
 
 /// Work for the model.
@@ -530,6 +543,7 @@ impl<'a> Engine<'a> {
             waiting_since: 0,
             place: None,
             bank: false,
+            after: None,
         });
         if !has_card {
             self.next_exercise(st);
@@ -753,6 +767,15 @@ impl<'a> Engine<'a> {
     fn enter_summary(&self, st: &mut State) {
         if let Some(s) = st.session.as_mut() {
             s.phase = Phase::Summary;
+        }
+        self.read_again(st);
+    }
+
+    /// If the sentences just finished came from a passage, bring the passage back to be
+    /// read through once more. The summary of the session waits behind it.
+    fn read_again(&self, st: &mut State) {
+        if let Some(p) = st.session.as_mut().and_then(|s| s.after.take()) {
+            st.passage = Some(*p);
         }
     }
 
@@ -1013,7 +1036,11 @@ impl<'a> Engine<'a> {
         let placing = st.session.as_ref().map(|s| s.mode == "placement").unwrap_or(false);
         match st.session.as_ref().map(|s| s.done).unwrap_or(0) {
             _ if placing => st.session = None,
-            0 => st.session = None,
+            0 => {
+                // Nothing was translated, but the passage is still there to be read again.
+                self.read_again(st);
+                st.session = None;
+            }
             _ => self.enter_summary(st),
         }
     }
@@ -1037,7 +1064,9 @@ impl<'a> Engine<'a> {
         let seq = st.pseq;
         let reread = again.is_some();
         let ask = self.ai_on && !reread;
-        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: sents.len().div_ceil(2).clamp(2, 4).min(sents.len()) });
+        // About three sentences in four get a question: enough that little goes unchecked,
+        // without turning the reading into an examination.
+        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: (sents.len() * 3).div_ceil(4).clamp(2, 6).min(sents.len()) });
         st.session = None;
         st.passage = Some(Passage {
             book_id,
@@ -1094,6 +1123,10 @@ impl<'a> Engine<'a> {
 
     fn passage_lookup(&self, st: &mut State, pos: usize, parse: bool) -> Option<Job> {
         let p = st.passage.as_mut()?;
+        // Words are looked up while reading. On the last read-through they are all open already.
+        if !matches!(p.phase, PPhase::Reading | PPhase::Questions) {
+            return None;
+        }
         let (si, wi) = p.locate(pos)?;
         let first = p.glossed.insert(pos);
         if parse {
@@ -1176,8 +1209,18 @@ impl<'a> Engine<'a> {
                 to_translate.sort();
             }
         }
+        // A passage read for the first time ends with reading it through once more.
+        let again = (!p.reread).then(|| {
+            let mut again = p.clone();
+            again.phase = PPhase::Again;
+            again.waiting = false;
+            Box::new(again)
+        });
         if to_translate.is_empty() {
-            st.notice = Some(if p.reread { format!("Passage read again: {n} sentences.") } else { format!("Passage read: you followed all {n} sentences. Your place is kept.") });
+            match again {
+                Some(a) => st.passage = Some(*a),
+                None => st.notice = Some(format!("Passage read again: {n} sentences.")),
+            }
         } else {
             let q: VecDeque<(Source, i64)> = to_translate.iter().map(|i| (Source::Vulgate, p.sents[*i].id)).collect();
             let k = q.len();
@@ -1187,6 +1230,9 @@ impl<'a> Engine<'a> {
                 (None, _) => format!("From the passage: {k} to translate"),
             };
             self.start_session(st, "passage", label, q, k, None);
+            if let Some(s) = st.session.as_mut() {
+                s.after = again;
+            }
         }
     }
 
@@ -1488,16 +1534,26 @@ impl<'a> Engine<'a> {
                     self.finish_passage(st, v);
                 }
             }
-            Action::PFinish => {
+            Action::PFinish { unsure } => {
                 let Some(p) = st.passage.as_ref() else { return Ok(None) };
                 if p.phase != PPhase::Results {
                     return Ok(None);
                 }
                 let mut v: Vec<usize> =
                     p.questions().iter().zip(&p.results).filter(|(_, r)| r.result != "correct").map(|(q, _)| q.sentence as usize - 1).collect();
+                v.extend(unsure.into_iter().filter(|i| *i < p.sents.len()));
                 v.sort();
                 v.dedup();
                 self.finish_passage(st, v);
+            }
+            Action::PDone => {
+                if st.passage.as_ref().map(|p| p.phase) == Some(PPhase::Again) {
+                    st.passage = None;
+                    // With sentences just translated, their summary is next; otherwise say it is done.
+                    if st.session.is_none() {
+                        st.notice = Some("Passage read. Your place is kept.".into());
+                    }
+                }
             }
         }
         Ok(None)
@@ -1759,7 +1815,16 @@ impl<'a> Engine<'a> {
     }
 
     fn passage_view(&self, p: &Passage) -> Value {
-        let open = p.phase == PPhase::Results;
+        let again = p.phase == PPhase::Again;
+        // After the questions, the English is shown only for sentences that were understood.
+        // One that is about to be translated keeps its English back, so that translating it
+        // is a test of the Latin and not of memory; so does one that was never asked about,
+        // which the learner may still say they did not follow.
+        let verdict = |i: usize| -> Option<bool> {
+            let mut asked = p.questions().iter().zip(&p.results).filter(|(q, _)| q.sentence as usize == i + 1).peekable();
+            asked.peek()?;
+            Some(asked.all(|(_, r)| r.result == "correct"))
+        };
         let mut pos = 0usize;
         let sents: Vec<Value> = p
             .sents
@@ -1770,9 +1835,10 @@ impl<'a> Engine<'a> {
                     .words
                     .iter()
                     .map(|w| {
-                        let (g, pr) = (p.glossed.contains(&pos), p.parsed.contains(&pos));
+                        // On the last read-through every word opens freely.
+                        let (g, pr) = (again || p.glossed.contains(&pos), again || p.parsed.contains(&pos));
                         let v = json!({
-                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": g,
+                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": p.glossed.contains(&pos),
                             "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "long": g.then(|| w.long.clone()),
                             "parse": pr.then(|| w.parse.clone()),
                         });
@@ -1780,7 +1846,13 @@ impl<'a> Engine<'a> {
                         v
                     })
                     .collect();
-                json!({"n": i + 1, "citation": ex.citation, "words": words, "reference": open.then(|| ex.reference.clone())})
+                let understood = p.phase == PPhase::Results && verdict(i) == Some(true);
+                json!({
+                    "n": i + 1, "citation": ex.citation, "words": words,
+                    "reference": (again || understood).then(|| ex.reference.clone()),
+                    // True when a question was asked about this sentence.
+                    "asked": p.phase == PPhase::Results && verdict(i).is_some(),
+                })
             })
             .collect();
         let questions: Vec<Value> = p.questions().iter().map(|q| json!({"question": q.question, "sentence": q.sentence})).collect();
@@ -1790,7 +1862,10 @@ impl<'a> Engine<'a> {
             .zip(&p.results)
             .enumerate()
             .map(|(i, (q, r))| {
-                json!({"question": q.question, "sentence": q.sentence, "yours": p.answers.get(i), "model": q.answer, "result": r.result, "comment": r.comment})
+                // The right answer to a question that was missed would give the sentence away.
+                let right = r.result == "correct";
+                json!({"question": q.question, "sentence": q.sentence, "yours": p.answers.get(i), "model": right.then(|| q.answer.clone()),
+                       "result": r.result, "comment": right.then(|| r.comment.clone())})
             })
             .collect();
         json!({

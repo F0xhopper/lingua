@@ -109,14 +109,14 @@ export default function TodayPage() {
                 ? `${data.active!.done} of ${data.active!.target} done`
                 : "Pick up where you left off"
               : data.all_done
-                ? "Anything more is a bonus. Reading on is the best use of it."
+                ? "Anything more is a bonus. Reading on, with no questions, is the best use of it."
                 : next!.reason}
           </div>
         </div>
         {data.all_done && !resuming ? (
           <span className="flex w-full flex-wrap gap-2 sm:w-auto">
-            <button className="btn btn-primary btn-lg flex-1 sm:flex-none" onClick={() => start({ type: "read", book_id: null })} disabled={working}>
-              Read on <ArrowRight size={18} />
+            <button className="btn btn-primary btn-lg flex-1 sm:flex-none" onClick={() => start({ type: "read_on", book_id: null })} disabled={working}>
+              Keep reading <ArrowRight size={18} />
             </button>
             <button className="btn btn-lg flex-1 sm:flex-none" onClick={() => start({ type: "practise" })} disabled={working}>
               Translate more

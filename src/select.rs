@@ -72,6 +72,17 @@ fn vocab_factor(unknown: usize) -> f64 {
     }
 }
 
+/// How much a sentence is wanted, by how many constructions in it the learner has not yet
+/// been tested on. As with words, one new thing at a time: a sentence that brings two or
+/// three unfamiliar constructions at once teaches none of them.
+fn grammar_factor(untested: usize) -> f64 {
+    match untested {
+        0 | 1 => 1.0,
+        2 => 0.2,
+        _ => 0.03,
+    }
+}
+
 /// Number of unknown words in one sentence (for display).
 pub fn unknown_words(store: &Store, lemmas: &[String]) -> Vec<String> {
     let known = store.known_lemmas();
@@ -136,6 +147,7 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
         .iter()
         .map(|c| {
             let mut w = 1.0;
+            let mut untested = 0;
             for s in &c.skills {
                 if focus.contains(s) {
                     w += 3.0;
@@ -144,10 +156,17 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
                     Status::Weak => 1.5,
                     Status::Rusty => 1.2,
                     Status::Shaky => 0.7,
-                    Status::Untested => 0.3,
+                    Status::Untested => {
+                        // New to the learner, unless their starting level takes it as read.
+                        if !crate::skills::skill(s).is_some_and(|k| learner::assumed_grammar(ability, k.weight)) {
+                            untested += 1;
+                        }
+                        0.3
+                    }
                     Status::Strong => 0.0,
                 };
             }
+            w *= grammar_factor(untested);
             let has_due = due_sentences.contains(&c.id);
             if has_due {
                 w += 2.5;

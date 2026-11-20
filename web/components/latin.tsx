@@ -26,6 +26,8 @@ interface Props {
   sealed?: boolean;
   /** Enlarge the first letter, as at the head of a manuscript paragraph. */
   versal?: boolean;
+  /** Mark the words whose meanings were given before the reading. */
+  given?: boolean;
 }
 
 /** The sentence as plain text: the words, joined as they are written. */
@@ -72,7 +74,7 @@ export function Listen({ text, className = "" }: { text: string; className?: str
  * A line of Latin whose words can be tapped. The chosen word's details appear in a strip
  * below the line, which works the same with a mouse and a thumb.
  */
-export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked, onPick, small, busy, sealed, versal }: Props) {
+export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked, onPick, small, busy, sealed, versal, given }: Props) {
   const [open, setOpen] = useState<number | null>(null);
   const { reading } = useReading();
   const interactive = Boolean(onGloss || onPick) || words.some((w) => w.gloss);
@@ -91,6 +93,7 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
               tabIndex={interactive ? 0 : undefined}
               data-open={open === i && !onPick}
               data-glossed={word.glossed && !picked}
+              data-given={given && word.new && !word.glossed}
               data-unsure={word.unsure || picked?.has(i)}
               data-error={errors?.has(i)}
               data-focus={focus?.has(i)}
@@ -120,11 +123,16 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
       {w && open !== null && !onPick && (
         <div className="inset rise mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5" aria-live="polite">
           <span className="serif text-[19px] italic" lang="la">{w.form}</span>
-          {!sealed && w.gloss !== null ? (
+          {!sealed && (w.gloss !== null || w.parse !== null) ? (
             <span className="min-w-0 flex-1 text-[13.5px]">
-              <span className="serif text-[16px]" lang="la">{headword(w, macrons)}</span>
-              <span className="text-muted"> — {w.gloss || "no gloss recorded"}</span>
-              {w.parse && <span className="mt-0.5 block text-[12.5px] text-muted">{w.parse}</span>}
+              {/* A parse can be asked for on its own: the meaning then stays closed. */}
+              {w.gloss !== null && (
+                <>
+                  <span className="serif text-[16px]" lang="la">{headword(w, macrons)}</span>
+                  <span className="text-muted"> — {w.gloss || "no gloss recorded"}</span>
+                </>
+              )}
+              {w.parse && <span className={`${w.gloss !== null ? "mt-0.5 block text-[12.5px]" : ""} text-muted`}>{w.parse}</span>}
             </span>
           ) : (
             <span className="flex-1 text-[13px] text-faint">{onGloss ? "Look it up, or mark it and carry on." : ""}</span>

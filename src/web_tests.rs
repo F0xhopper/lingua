@@ -80,6 +80,7 @@ fn placed(probe_rate: f64) -> Option<(Store, f64)> {
 fn act(store: &Store, rate: f64, a: Action) -> (Option<Job>, Value) {
     let mut e = Engine::new(store, false);
     e.probe_rate = rate;
+    e.explain_new = false;
     let mut st = State::load(store);
     let job = e.act(&mut st, a).unwrap();
     st.save(store).unwrap();
@@ -89,6 +90,7 @@ fn act(store: &Store, rate: f64, a: Action) -> (Option<Job>, Value) {
 fn act_ai(store: &Store, rate: f64, a: Action) -> (Option<Job>, Value) {
     let mut e = Engine::new(store, true);
     e.probe_rate = rate;
+    e.explain_new = false;
     let mut st = State::load(store);
     let job = e.act(&mut st, a).unwrap();
     st.save(store).unwrap();
@@ -98,6 +100,7 @@ fn act_ai(store: &Store, rate: f64, a: Action) -> (Option<Job>, Value) {
 fn complete(store: &Store, rate: f64, d: Done) -> Value {
     let mut e = Engine::new(store, true);
     e.probe_rate = rate;
+    e.explain_new = false;
     let mut st = State::load(store);
     e.complete(&mut st, d);
     st.save(store).unwrap();
@@ -838,7 +841,7 @@ async fn the_api_runs_a_whole_session_over_http() {
     assert_eq!(v, json!({"auth": "dev", "ai": false}));
     let (_, v, _) = call(&app, "GET", "/api/today", None, None).await;
     assert_eq!((v["level"].clone(), v["cefr"]["band"].clone()), (json!(8.0), json!("A1")), "a new learner starts at the bottom");
-    let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "practice_goal": 3, "answer_mode": "quick"}))).await;
+    let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "practice_goal": 3, "answer_mode": "quick", "explain_new": false}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["practice_goal"], 3);
     assert_eq!(v["answer_mode"], "quick");
@@ -1350,7 +1353,8 @@ fn a_self_rating_moves_the_level_less_than_a_graded_answer_and_skills_get_a_scor
     let up_graded = graded.ability().unwrap() - 20.0;
 
     let mut st = State::default();
-    let e = Engine::new(&rated, false);
+    let mut e = Engine::new(&rated, false);
+    e.explain_new = false;
     e.act(&mut st, Action::Practise).unwrap();
     st.session.as_mut().unwrap().ex = Some((*ex).clone());
     st.save(&rated).unwrap();
@@ -1599,7 +1603,7 @@ fn a_correction_after_a_self_rated_miss_is_compared_by_eye() {
 #[tokio::test]
 async fn many_requests_at_once_for_one_learner_do_not_overlap() {
     let Some(app) = dev_app() else { return };
-    call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "answer_mode": "quick"}))).await;
+    call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "answer_mode": "quick", "explain_new": false}))).await;
     call(&app, "POST", "/api/action", None, Some(json!({"type": "practise"}))).await;
     call(&app, "POST", "/api/action", None, Some(json!({"type": "reveal"}))).await;
     // Twenty identical ratings sent together: exactly one is applied.
@@ -2153,4 +2157,156 @@ async fn reminders_are_set_for_the_learners_own_address_and_sent_only_with_the_s
     let (st, v, _) = call(&dev, "POST", "/api/settings", None, Some(json!({"reminder": {"on": true}}))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
     assert_eq!(call(&dev, "GET", "/api/grammar", None, None).await.0, StatusCode::OK);
+}
+
+// ---------------------------------------------------------------- help, new words, new grammar, reading on
+
+#[test]
+fn a_parse_stores_nothing_and_new_words_are_glossed_before_a_passage() {
+    let Some(s) = store() else { return };
+    let r = 0.0;
+    let book = s.books().unwrap()[0].id;
+    let (_, v) = act(&s, r, Action::Read { book_id: Some(book) });
+    // A beginner's passage has words they are not taken to know: their meanings come first.
+    let new = v["passage"]["new_words"].as_array().unwrap().clone();
+    assert!(!new.is_empty() && new.len() <= 12, "{} glossed beforehand", new.len());
+    assert!(new.iter().all(|w| !w["gloss"].as_str().unwrap().is_empty()));
+    let words: Vec<Value> = v["passage"]["sentences"].as_array().unwrap().iter().flat_map(|x| x["words"].as_array().unwrap().clone()).collect();
+    let given = words.iter().find(|w| w["new"] == true).expect("a word glossed beforehand");
+    assert!(given["gloss"].is_string(), "it opens freely in the text too");
+    let closed = words.iter().find(|w| w["new"] == false && w["gloss"].is_null()).expect("a word still closed");
+    let pos = closed["pos"].as_u64().unwrap() as usize;
+
+    // Asking for the parse shows the parse and nothing else, and stores nothing.
+    let (_, v) = act(&s, r, Action::PParse { pos });
+    let w = v["passage"]["sentences"].as_array().unwrap().iter().flat_map(|x| x["words"].as_array().unwrap().clone()).find(|w| w["pos"] == pos).unwrap();
+    assert!(w["parse"].is_string() && w["gloss"].is_null());
+    assert_eq!(s.lemmas_tracked(), 0);
+    // Asking for the meaning stores the word, as before.
+    act(&s, r, Action::PGloss { pos });
+    assert_eq!(s.lemmas_tracked(), 1);
+
+    // Followed or not, a word whose meaning was given is not counted as shown to be known.
+    act(&s, r, Action::PProceed);
+    act(&s, r, Action::PMark { sentences: vec![] });
+    let lemma = new[0]["lemma"].as_str().unwrap();
+    assert_eq!(s.scalar("SELECT count(*) FROM vocab WHERE user_id=?1 AND lemma=?2", vals![lemma]), 0);
+    assert!(s.scalar("SELECT count(*) FROM vocab WHERE user_id=?1", vals![]) > 0, "the other words are credited");
+    act(&s, r, Action::Close);
+
+    // In a sentence a parse costs what a meaning costs, and again stores nothing.
+    act(&s, r, Action::Practise);
+    let (_, v) = act(&s, r, Action::Parse { word: 0 });
+    assert!(v["session"]["exercise"]["words"][0]["parse"].is_string() && v["session"]["exercise"]["words"][0]["gloss"].is_null());
+    assert_eq!(v["session"]["exercise"]["words"][0]["glossed"], false);
+    act(&s, r, Action::Reveal);
+    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    assert_eq!(s.lemmas_tracked(), 1, "only the word looked up in the passage");
+    let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 AND mode='adaptive' ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
+    assert!((score - 0.95).abs() < 1e-9, "{score}");
+}
+
+#[test]
+fn questions_thin_out_while_they_are_answered_correctly_and_reading_on_has_none() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let book = s.books().unwrap()[0].id;
+    // One passage, with every question answered as `result`. Returns how many were asked for.
+    let read = |result: &str| -> usize {
+        let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
+        let Some(Job::Questions { seq, n, .. }) = job else { panic!("expected a questions job") };
+        let qs: Vec<PQuestion> = (1..=n).map(|i| PQuestion { question: "Who?".into(), sentence: i as i64, answer: "He".into() }).collect();
+        complete(&s, r, Done::Questions { seq, res: Ok(qs) });
+        act_ai(&s, r, Action::PProceed);
+        let (job, _) = act_ai(&s, r, Action::PAnswers { answers: vec!["He".into(); n] });
+        let Some(Job::Check { seq, .. }) = job else { panic!("expected a checking job") };
+        complete(&s, r, Done::Checked { seq, res: Ok(vec![PResult { result: result.into(), comment: "x".into() }; n]) });
+        act_ai(&s, r, Action::PFinish { unsure: vec![] });
+        act_ai(&s, r, Action::End);
+        act_ai(&s, r, Action::PDone);
+        act_ai(&s, r, Action::Close);
+        n
+    };
+    // Four sentences at this level: three questions to begin with.
+    assert_eq!((read("correct"), read("correct"), read("correct")), (3, 3, 3));
+    assert!((learner::question_share(&s) - 1.0 / 3.0).abs() < 1e-9);
+    assert_eq!(read("correct"), 2, "a third of the sentences, once the reader is plainly following");
+    // Missing them brings the checking back.
+    read("wrong");
+    read("wrong");
+    assert_eq!(read("correct"), 3);
+
+    // Reading on: no questions, nothing to translate, and the next passage follows at once.
+    let before = s.bookmark(book).unwrap();
+    let (job, v) = act_ai(&s, r, Action::ReadOn { book_id: Some(book) });
+    assert!(job.is_none(), "no questions are written");
+    assert_eq!(v["passage"]["free"], true);
+    let first = v["passage"]["title"].clone();
+    let share = learner::question_share(&s);
+    let (_, v) = act_ai(&s, r, Action::PProceed);
+    assert!(v["session"].is_null());
+    assert_eq!((v["passage"]["phase"].clone(), v["passage"]["free"].clone()), (json!("reading"), json!(true)));
+    assert_ne!(v["passage"]["title"], first, "the next passage");
+    assert!(s.bookmark(book).unwrap() > before, "the place has moved on");
+    assert_eq!(learner::question_share(&s), share, "reading on says nothing about how the questions go");
+    let (_, v) = act_ai(&s, r, Action::Close);
+    assert!(v["passage"].is_null());
+}
+
+#[test]
+fn a_new_construction_is_explained_once_and_sentences_bring_one_at_a_time() {
+    let Some(s) = store() else { return };
+    let go = |a: Action| {
+        let mut e = Engine::new(&s, false);
+        e.probe_rate = 0.0;
+        let mut st = State::load(&s);
+        e.act(&mut st, a).unwrap();
+        st.save(&s).unwrap();
+        e.view(&st)
+    };
+    // A beginner's sentences rarely bring two constructions they have not met, though
+    // nearly half of the easiest sentences in the text have two or more.
+    s.set_ability(learner::START_LEVEL).unwrap();
+    let mut seen = Vec::new();
+    let mut crowded = 0;
+    for _ in 0..60 {
+        let id = select::pick_adaptive(&s, &seen).unwrap();
+        seen.push(id);
+        let ex = s.load(Source::Vulgate, id).unwrap();
+        if ex.skills.iter().filter(|k| crate::skills::skill(k).is_some_and(|k| k.tagged)).count() >= 2 {
+            crowded += 1;
+        }
+    }
+    assert!(crowded <= 18, "{crowded} of 60 sentences had two or more new constructions");
+
+    // The first sentence with something new is held back behind its explanation.
+    let mut v = go(Action::Practise);
+    let mut cards = 0;
+    for _ in 0..5 {
+        if phase(&v) == "card" {
+            cards += 1;
+            assert_eq!(v["session"]["card"]["intro"], true);
+            assert!(v["session"]["exercise"].is_null(), "the sentence waits behind the card");
+            let title = v["session"]["card"]["title"].as_str().unwrap().to_string();
+            v = go(Action::CardContinue);
+            assert_eq!(phase(&v), "answering");
+            go(Action::Reveal);
+            let open = go(Action::Rate { rating: 4, missed: vec![] });
+            assert!(open["session"]["exercise"]["skills"].as_array().unwrap().iter().any(|k| *k == title), "{title} is in the sentence");
+        } else {
+            assert_eq!(phase(&v), "answering");
+            go(Action::Reveal);
+            go(Action::Rate { rating: 4, missed: vec![] });
+        }
+        v = go(Action::Next);
+    }
+    assert!((1..=2).contains(&cards), "{cards} explanations in one session");
+    let told = s.pref("introduced").unwrap();
+    assert_eq!(told.split(',').count(), cards);
+
+    // Someone placed at the top is taken to have met them all, and it can be turned off.
+    s.set_ability(70.0).unwrap();
+    go(Action::End);
+    assert_eq!(phase(&go(Action::Practise)), "answering");
+    Engine::new(&s, false).set_settings(&json!({"explain_new": false})).unwrap();
+    assert_eq!(Engine::new(&s, false).settings()["explain_new"], false);
 }

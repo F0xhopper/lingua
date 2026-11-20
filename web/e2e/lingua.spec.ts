@@ -1,13 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 
-/** Start each test as a brand-new learner. */
+/**
+ * Start each test as a brand-new learner. The explanation of a construction on first
+ * meeting is turned off unless a test asks for it, so that a session's steps are the same
+ * whichever sentences it draws.
+ */
 async function fresh(page: Page, settings: Record<string, unknown> = {}) {
   const erased = await page.request.post("/api/account/erase", { data: {} });
   expect(erased.ok()).toBe(true);
-  if (Object.keys(settings).length) {
-    const saved = await page.request.post("/api/settings", { data: settings });
-    expect(saved.ok()).toBe(true);
-  }
+  const saved = await page.request.post("/api/settings", { data: { explain_new: false, ...settings } });
+  expect(saved.ok()).toBe(true);
 }
 
 const placed = { level: 20, practice_goal: 5 };
@@ -158,9 +160,15 @@ test("reading: look a word up, mark what was not followed, and translate only th
   const sentences = page.locator("p.latin-sm");
   await expect(sentences).toHaveCount(4);
 
-  await sentences.nth(0).locator(".word").nth(1).click();
+  // A parse is given without storing the word; a meaning stores it.
+  const closed = page.locator('p.latin-sm .word:not([data-given="true"])');
+  await closed.nth(0).click();
+  await page.getByRole("button", { name: "Parse" }).click();
+  await expect(page.getByRole("button", { name: "Parse" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Meaning" })).toBeVisible();
+  await expect(page.getByText(/stored so far/)).toHaveCount(0);
   await page.getByRole("button", { name: "Meaning" }).click();
-  await expect(page.getByText("1 word looked up so far.")).toBeVisible();
+  await expect(page.getByText("1 word stored so far.")).toBeVisible();
 
   await page.getByRole("button", { name: "I have read it" }).click();
   await page.getByRole("button", { name: /Sentence 2:/ }).click();
@@ -187,7 +195,7 @@ test("reading: look a word up, mark what was not followed, and translate only th
   await open(page, "Read");
   await expect(mark.getByText("Reading", { exact: true })).toBeVisible();
   await expect(mark.getByText(/After Mark/)).toBeVisible();
-  await expect(mark.getByRole("button", { name: "Read on" })).toBeVisible();
+  await expect(mark.getByRole("button", { name: "Read on", exact: true })).toBeVisible();
   await mark.getByRole("button", { name: "Start again" }).click();
   await mark.getByRole("button", { name: "Yes, start again" }).click();
   await expect(mark.getByRole("button", { name: "Begin" })).toBeVisible();
@@ -649,7 +657,9 @@ test("a newcomer with some Latin takes the placement check, and it sets where th
     await page.getByRole("button", { name: /Fully/ }).click();
   }
   await expect(page.getByRole("heading", { name: "Your starting point" })).toBeVisible();
-  await expect(page.getByText(/level \d+ of 100/)).toBeVisible();
+  // One scale: the starting point is given as a band, not as a number out of 100.
+  await expect(page.getByText(/start at about (A2|B1|B2) /)).toBeVisible();
+  await expect(page.getByText(/of 100/)).toHaveCount(0);
   const level = (await (await page.request.get("/api/settings")).json()).level;
   expect(level).toBeGreaterThan(50);
   await page.getByRole("link", { name: "Back to today" }).click();
@@ -795,4 +805,45 @@ test("punctuation, reminders and milestones", async ({ page }) => {
   await expect(page.getByText("Next milestones")).toBeVisible();
   await expect(page.getByText("Your first passage")).toBeVisible();
   await expect(page.getByText("Passages read").first()).toBeVisible();
+});
+
+test("new words are glossed before a passage, reading on has no questions, and a new construction is explained once", async ({ page }) => {
+  await fresh(page, { explain_new: true });
+  await page.goto("/read");
+  const john = page.locator(".row", { hasText: "John" }).first();
+  await john.getByRole("button", { name: "John: keep reading with no questions" }).click();
+  await expect(page).toHaveURL(/\/session$/);
+  await expect(page.getByText("Reading on", { exact: true })).toBeVisible();
+
+  // A beginner's new words come first with their meanings, and open freely in the text.
+  const strip = page.getByLabel("New words in this passage");
+  await expect(strip.locator("li").first()).toBeVisible();
+  const given = page.locator('p.latin-sm .word[data-given="true"]').first();
+  await given.click();
+  await expect(page.locator(".inset").getByText("—").last()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Meaning" })).toHaveCount(0);
+
+  // The tall first letter is part of its word, so the word's highlight is as tall as the letter.
+  const first = page.locator("p.latin-sm.versal .word").first();
+  const second = page.locator("p.latin-sm.versal .word").nth(1);
+  expect((await first.boundingBox())!.height).toBeGreaterThan((await second.boundingBox())!.height * 1.15);
+
+  // No questions: the next passage follows, and the place moves on.
+  const title = await page.getByRole("heading", { level: 1 }).textContent();
+  await page.getByRole("button", { name: "Next passage" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText(title!);
+  await expect(page.getByText("Reading on", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Leave" }).click();
+
+  // In practice, the first construction a beginner meets is explained before its sentence.
+  await practise(page);
+  await expect(page.getByText("New in the next sentence")).toBeVisible();
+  await expect(page.locator("p.latin")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show the sentence" }).click();
+  await expect(page.locator("p.latin .word").first()).toBeVisible();
+
+  // After a sentence there is a verdict and a score, and no running level.
+  await page.getByRole("button", { name: "Show answer" }).click();
+  await expect(page.getByText("The answer", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Level \d/)).toHaveCount(0);
 });

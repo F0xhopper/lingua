@@ -62,6 +62,10 @@ pub struct Card {
     pub title: String,
     pub text: String,
     pub example: Option<Exercise>,
+    /// True for a card shown in the middle of a session, the first time a construction is
+    /// met: the sentence that has it is already chosen and follows the card.
+    #[serde(default)]
+    pub intro: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,6 +133,9 @@ pub struct Session {
     /// The passage these sentences came from, to be read through once more when they are done.
     #[serde(default)]
     pub after: Option<Box<Passage>>,
+    /// How many constructions have been explained on first meeting in this session.
+    #[serde(default)]
+    pub intros: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,6 +157,14 @@ pub struct Passage {
     /// When the passage was opened, or its answers sent for checking.
     #[serde(default)]
     pub since: i64,
+    /// Words in the passage the learner is not taken to know, whose meanings are given
+    /// before the reading. They cost nothing and are not stored, and reading them here is
+    /// no evidence that they are known.
+    #[serde(default)]
+    pub pre: Vec<String>,
+    /// Reading on: no questions and nothing to translate, one passage after another.
+    #[serde(default)]
+    pub free: bool,
 }
 
 impl Passage {
@@ -234,6 +249,12 @@ pub enum Action {
     Contrast { id: String },
     Word { text: String },
     Read { book_id: Option<i64> },
+    /// Read on with no questions: the next passage of a book, then the one after, until the
+    /// learner stops.
+    ReadOn {
+        #[serde(default)]
+        book_id: Option<i64>,
+    },
     ReadSentences { book_id: i64 },
     Reread,
     Compose { topic: String },
@@ -379,7 +400,15 @@ pub struct Engine<'a> {
     pub answer_mode: String,
     /// Probability of a follow-up question after a good answer. Tests set this to 0 or 1.
     pub probe_rate: f64,
+    /// Whether a construction is explained the first time a sentence brings it. On unless
+    /// the learner has turned it off.
+    pub explain_new: bool,
 }
+
+/// The most words glossed before a passage.
+const NEW_WORDS_SHOWN: usize = 12;
+/// The most constructions explained on first meeting in one session.
+const INTROS_PER_SESSION: usize = 2;
 
 fn plural(n: usize) -> &'static str {
     if n == 1 {
@@ -401,6 +430,7 @@ impl<'a> Engine<'a> {
             practice_goal: num("practice_goal", 5, 3, 20),
             answer_mode: store.pref("answer_mode").filter(|m| m == "quick").unwrap_or_else(|| "typed".into()),
             probe_rate: 0.4,
+            explain_new: store.pref("explain_new").as_deref() != Some("off"),
         }
     }
 
@@ -479,20 +509,20 @@ impl<'a> Engine<'a> {
             StepKind::Practise => self.start_adaptive(st),
             StepKind::Drill(rec) => self.start_recommended(st, &rec),
             StepKind::Reread => return self.start_reread(st),
-            StepKind::Read => return self.start_reading(st),
+            StepKind::Read => return self.start_reading(st, false),
         }
         Ok(None)
     }
 
     /// Open the next passage of the book being read. When that book is finished, move on
     /// to the next one on the path and say so.
-    fn start_reading(&self, st: &mut State) -> Result<Option<Job>> {
+    fn start_reading(&self, st: &mut State, free: bool) -> Result<Option<Job>> {
         let Some(book) = self.store.recommended_book() else {
             st.notice = Some("You have read every book. Choose one on the Read page to start again.".into());
             return Ok(None);
         };
         let moved = self.store.last_book().filter(|id| *id != book.id && self.store.book_finished(*id)).map(|id| self.book_name(id));
-        let job = self.start_passage(st, book.id, None)?;
+        let job = self.start_passage(st, book.id, None, free)?;
         if let (Some(done), true) = (moved, st.passage.is_some()) {
             st.notice = Some(format!("You have finished {done}. Next on the path is {}.", book.name));
         }
@@ -544,6 +574,7 @@ impl<'a> Engine<'a> {
             place: None,
             bank: false,
             after: None,
+            intros: 0,
         });
         if !has_card {
             self.next_exercise(st);
@@ -609,7 +640,7 @@ impl<'a> Engine<'a> {
         }
         let example = select::example_for(self.store, skill.id).and_then(|id| self.store.load(Source::Vulgate, id).ok());
         let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
-        let card = Card { title: skill.name.to_string(), text: skill.card.to_string(), example };
+        let card = Card { title: skill.name.to_string(), text: skill.card.to_string(), example, intro: false };
         self.start_session(st, "drill", format!("Drill: {}", skill.name), q, n, Some(card));
         if let Some(s) = st.session.as_mut() {
             s.tag = Some(skill.id.to_string());
@@ -628,7 +659,7 @@ impl<'a> Engine<'a> {
         }
         let n = ids.len();
         let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
-        let card = Card { title: c.name.to_string(), text: c.card.to_string(), example: None };
+        let card = Card { title: c.name.to_string(), text: c.card.to_string(), example: None, intro: false };
         self.start_session(st, "contrast", c.name.to_string(), q, n, Some(card));
         if let Some(s) = st.session.as_mut() {
             s.tag = Some(c.id.to_string());
@@ -722,11 +753,17 @@ impl<'a> Engine<'a> {
                         chosen: None,
                     }
                 });
+                let intro = (s.intros < INTROS_PER_SESSION).then(|| self.new_construction(&s.mode, &ex)).flatten();
                 s.ex = Some(ex);
                 reset_for_exercise(s, false);
                 if let Some(p) = spot {
                     s.probe = Some(p);
                     s.phase = Phase::Spot;
+                } else if let Some(skill) = intro {
+                    // The sentence is chosen; its explanation comes first.
+                    s.intros += 1;
+                    s.card = Some(Card { title: skill.name.to_string(), text: skill.card.to_string(), example: None, intro: true });
+                    s.phase = Phase::Card;
                 }
             }
             Err(e) => {
@@ -734,6 +771,30 @@ impl<'a> Engine<'a> {
                 self.enter_summary(st);
             }
         }
+    }
+
+    /// A construction in this sentence that the learner has never met, to be explained before
+    /// the sentence is shown. Each is explained once. Only where a sentence is being read on
+    /// its own merits: a drill has its own card, and a check or an exercise in writing is
+    /// not the place. A learner placed up the scale is not told what a genitive is.
+    fn new_construction(&self, mode: &str, ex: &Exercise) -> Option<&'static skills::Skill> {
+        if !self.explain_new || ex.source != Source::Vulgate || !matches!(mode, "adaptive" | "review" | "passage" | "readthrough") {
+            return None;
+        }
+        let states = self.store.skill_states();
+        let told = self.store.pref("introduced").unwrap_or_default();
+        let told: Vec<&str> = told.split(',').collect();
+        let ability = self.ability();
+        let skill = ex
+            .skills
+            .iter()
+            .filter_map(|id| skills::skill(id))
+            .filter(|k| k.tagged && !states.contains_key(k.id) && !told.contains(&k.id) && !learner::assumed_grammar(ability, k.weight))
+            .max_by(|a, b| a.weight.partial_cmp(&b.weight).unwrap())?;
+        let mut all: Vec<&str> = told.into_iter().filter(|t| !t.is_empty()).collect();
+        all.push(skill.id);
+        self.store.set_pref("introduced", &all.join(",")).ok()?;
+        Some(skill)
     }
 
     /// The warm-up asks one quick question about a form in each sentence, with no translation.
@@ -779,8 +840,16 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Words whose meaning was looked up: they are told to the grader and stored for review.
     fn hint_lemmas(s: &Session) -> Vec<String> {
         lemmas_at(s.ex.as_ref(), &s.glossed)
+    }
+
+    /// What the help taken costs the score. Asking for a parse is help with the grammar and
+    /// costs the same as a meaning, but it says nothing about whether the word is known.
+    fn help_penalty(s: &Session) -> f64 {
+        let helped: BTreeSet<usize> = s.glossed.union(&s.parsed).copied().collect();
+        (0.05 * lemmas_at(s.ex.as_ref(), &helped).len() as f64).min(0.25)
     }
 
     fn submit(&self, st: &mut State, text: &str) -> Option<Job> {
@@ -836,7 +905,7 @@ impl<'a> Engine<'a> {
                 let write = s.mode == "write";
                 let hints = Self::hint_lemmas(s);
                 // Asking for the words to use costs a little, as a look-up does.
-                let penalty = if write { if s.bank { 0.1 } else { 0.0 } } else { (0.05 * hints.len() as f64).min(0.25) };
+                let penalty = if write { if s.bank { 0.1 } else { 0.0 } } else { Self::help_penalty(s) };
                 let score = (g.score as f64 / 100.0 - penalty).max(0.0);
                 let mut skills_out = Vec::new();
                 for r in &g.skill_results {
@@ -879,7 +948,7 @@ impl<'a> Engine<'a> {
         }
         let write = s.mode == "write";
         let hints = Self::hint_lemmas(s);
-        let adj = if write { (score - if s.bank { 0.1 } else { 0.0 }).max(0.0) } else { (score - (0.05 * hints.len() as f64).min(0.25)).max(0.0) };
+        let adj = if write { (score - if s.bank { 0.1 } else { 0.0 }).max(0.0) } else { (score - Self::help_penalty(s)).max(0.0) };
         let mut missed = hints.clone();
         let tapped: BTreeSet<usize> = missed_idx.iter().copied().chain(s.unsure.iter().copied()).collect();
         for l in lemmas_at(Some(&ex), &tapped) {
@@ -1047,7 +1116,7 @@ impl<'a> Engine<'a> {
 
     // ---------------------------------------------------------------- passages
 
-    fn start_passage(&self, st: &mut State, book_id: i64, again: Option<(i64, i64)>) -> Result<Option<Job>> {
+    fn start_passage(&self, st: &mut State, book_id: i64, again: Option<(i64, i64)>, free: bool) -> Result<Option<Job>> {
         let ids = match again {
             Some((first, last)) => select::passage_range(self.store, book_id, first, last),
             // A beginner reads a little at a time.
@@ -1063,10 +1132,25 @@ impl<'a> Engine<'a> {
         st.pseq += 1;
         let seq = st.pseq;
         let reread = again.is_some();
-        let ask = self.ai_on && !reread;
-        // About three sentences in four get a question: enough that little goes unchecked,
-        // without turning the reading into an examination.
-        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: (sents.len() * 3).div_ceil(4).clamp(2, 6).min(sents.len()) });
+        let ask = self.ai_on && !reread && !free;
+        // About three sentences in four get a question to begin with: enough that little goes
+        // unchecked, without turning the reading into an examination. The share falls to a
+        // half and then a third while the questions keep being answered correctly.
+        let share = learner::question_share(self.store);
+        let asked = ((sents.len() as f64 * share).ceil() as usize).clamp(if share > 0.4 { 2 } else { 1 }, 6).min(sents.len());
+        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: asked });
+        // The meanings of words the learner is not taken to know are given before the reading,
+        // as a reader's margin gives them. A passage read before has no need of them.
+        let mut pre: Vec<String> = Vec::new();
+        if !reread {
+            let known = self.store.known_lemmas();
+            for w in sents.iter().flat_map(|ex| &ex.words) {
+                if !w.lemma.is_empty() && !w.gloss.is_empty() && !known.contains(&w.lemma) && !pre.contains(&w.lemma) {
+                    pre.push(w.lemma.clone());
+                }
+            }
+            pre.truncate(NEW_WORDS_SHOWN);
+        }
         st.session = None;
         st.passage = Some(Passage {
             book_id,
@@ -1082,13 +1166,15 @@ impl<'a> Engine<'a> {
             seq,
             reread,
             since: paths::now(),
+            pre,
+            free,
         });
         Ok(job)
     }
 
     fn start_reread(&self, st: &mut State) -> Result<Option<Job>> {
         match self.store.reread_due() {
-            Some((book, first, last)) => self.start_passage(st, book, Some((first, last))),
+            Some((book, first, last)) => self.start_passage(st, book, Some((first, last)), false),
             None => {
                 st.notice = Some("No passage is due to be read again.".into());
                 Ok(None)
@@ -1101,7 +1187,7 @@ impl<'a> Engine<'a> {
         if p.phase != PPhase::Reading {
             return;
         }
-        if p.reread {
+        if p.reread || p.free {
             return self.finish_passage(st, Vec::new());
         }
         match &p.questions {
@@ -1128,10 +1214,12 @@ impl<'a> Engine<'a> {
             return None;
         }
         let (si, wi) = p.locate(pos)?;
-        let first = p.glossed.insert(pos);
+        // A parse is help with the form, not the meaning: the word is not stored for it.
         if parse {
             p.parsed.insert(pos);
+            return None;
         }
+        let first = p.glossed.insert(pos);
         let w = p.sents[si].words[wi].clone();
         if first {
             let _ = learner::lapse_lemma(self.store, &w.lemma);
@@ -1147,7 +1235,8 @@ impl<'a> Engine<'a> {
         let credit_words = |ex: &Exercise, amount: f64| {
             let mut seen: Vec<&str> = Vec::new();
             for w in &ex.words {
-                if !looked_up.contains(&w.lemma) && !seen.contains(&w.lemma.as_str()) {
+                // A word whose meaning was given, on request or beforehand, was not shown to be known.
+                if !looked_up.contains(&w.lemma) && !p.pre.contains(&w.lemma) && !seen.contains(&w.lemma.as_str()) {
                     seen.push(&w.lemma);
                     let _ = learner::credit_lemma(self.store, &w.lemma, amount);
                 }
@@ -1188,7 +1277,8 @@ impl<'a> Engine<'a> {
                 self.store.add_reread(p.book_id, first, last)?;
                 self.store.set_pref("read_day", &self.store.day_start().to_string())?;
             }
-            learner::record_reading(self.store, first, n, n - stumbles.len().min(n), p.reread)
+            let right = p.results.iter().filter(|r| r.result == "correct").count();
+            learner::record_reading(self.store, first, n, n - stumbles.len().min(n), p.reread, p.results.len(), right)
         });
         if let Err(e) = saved {
             eprintln!("error: saving a finished passage: {e:#}");
@@ -1196,6 +1286,11 @@ impl<'a> Engine<'a> {
             return;
         }
         st.passage = None;
+        if p.free {
+            // Reading on: straight to the next passage. At the end of the book the notice says so.
+            let _ = self.start_passage(st, p.book_id, None, true);
+            return;
+        }
         let mut to_translate: Vec<usize> = stumbles.iter().copied().filter(|i| *i < n).collect();
         // With no questions to answer, the learner's own marking is all there is. One of the
         // sentences they said they followed is picked to translate, as a check on that.
@@ -1271,8 +1366,12 @@ impl<'a> Engine<'a> {
             Action::Contrast { id } => self.start_contrast(st, &id),
             Action::Word { text } => self.start_word_drill(st, &text),
             Action::Read { book_id } => match book_id {
-                Some(b) => return self.start_passage(st, b, None),
-                None => return self.start_reading(st),
+                Some(b) => return self.start_passage(st, b, None, false),
+                None => return self.start_reading(st, false),
+            },
+            Action::ReadOn { book_id } => match book_id {
+                Some(b) => return self.start_passage(st, b, None, true),
+                None => return self.start_reading(st, true),
             },
             Action::ReadSentences { book_id } => self.start_read_sentences(st, book_id),
             Action::Reread => return self.start_reread(st),
@@ -1303,8 +1402,14 @@ impl<'a> Engine<'a> {
             }
 
             Action::CardContinue => {
-                if st.session.as_ref().map(|s| s.phase) == Some(Phase::Card) {
-                    self.next_exercise(st);
+                match st.session.as_mut().filter(|s| s.phase == Phase::Card) {
+                    // A construction explained on first meeting: its sentence is waiting.
+                    Some(s) if s.ex.is_some() => {
+                        s.card = None;
+                        s.phase = Phase::Answering;
+                    }
+                    Some(_) => self.next_exercise(st),
+                    None => {}
                 }
             }
             Action::Spot { choice } => {
@@ -1329,10 +1434,12 @@ impl<'a> Engine<'a> {
                     return Ok(None);
                 }
                 let Some(w) = s.ex.as_ref().and_then(|e| e.words.get(word)).cloned() else { return Ok(None) };
-                s.glossed.insert(word);
+                // A parse is help with the form, not the meaning: the word is not stored for it.
                 if parse {
                     s.parsed.insert(word);
+                    return Ok(None);
                 }
+                s.glossed.insert(word);
                 if w.gloss.is_empty() && self.ai_on {
                     return Ok(Some(Job::Gloss { lemma: w.lemma, parse: w.parse }));
                 }
@@ -1788,6 +1895,7 @@ impl<'a> Engine<'a> {
                 "placed": s.mode == "placement",
                 "average": avg, "scores": s.scores, "start_level": s.start_ability, "level": self.ability(),
                 "level_label": learner::level_label(self.ability()),
+                "level_band": learner::band_for(self.ability()).0,
                 "cefr": learner::cefr(self.store),
                 "learned": s.learned, "stored": s.stored.iter().map(|l| json!({"lemma": l, "gloss": self.store.gloss(l)})).collect::<Vec<_>>(),
                 "probes_right": s.probes_right, "probes_asked": s.probes_asked, "next": next, "offer": offer,
@@ -1796,7 +1904,7 @@ impl<'a> Engine<'a> {
         json!({
             "mode": s.mode, "label": s.label, "target": s.target, "done": s.done, "phase": s.phase,
             "card": s.card.as_ref().filter(|_| s.phase == Phase::Card).map(|c| json!({
-                "title": c.title, "text": c.text,
+                "title": c.title, "text": c.text, "intro": c.intro,
                 "example": c.example.as_ref().map(|e| json!({"latin": e.text, "citation": e.citation, "translation": e.reference})),
             })),
             "exercise": exercise,
@@ -1836,9 +1944,11 @@ impl<'a> Engine<'a> {
                     .iter()
                     .map(|w| {
                         // On the last read-through every word opens freely.
-                        let (g, pr) = (again || p.glossed.contains(&pos), again || p.parsed.contains(&pos));
+                        // A word glossed before the reading opens freely too.
+                        let given = p.pre.contains(&w.lemma);
+                        let (g, pr) = (again || given || p.glossed.contains(&pos), again || p.parsed.contains(&pos));
                         let v = json!({
-                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": p.glossed.contains(&pos),
+                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": p.glossed.contains(&pos), "new": given,
                             "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "long": g.then(|| w.long.clone()),
                             "parse": pr.then(|| w.parse.clone()),
                         });
@@ -1868,9 +1978,16 @@ impl<'a> Engine<'a> {
                        "result": r.result, "comment": right.then(|| r.comment.clone())})
             })
             .collect();
+        // The words glossed beforehand, in the order they are met.
+        let new_words: Vec<Value> = p
+            .pre
+            .iter()
+            .filter_map(|l| p.sents.iter().flat_map(|ex| &ex.words).find(|w| &w.lemma == l))
+            .map(|w| json!({"lemma": w.lemma, "long": w.long, "gloss": w.gloss}))
+            .collect();
         json!({
             "title": p.title, "phase": p.phase, "sentences": sents, "questions": questions, "results": results,
-            "waiting": p.waiting, "reread": p.reread, "lookups": p.glossed.len(),
+            "waiting": p.waiting, "reread": p.reread, "free": p.free, "lookups": p.glossed.len(), "new_words": new_words,
         })
     }
 
@@ -2219,7 +2336,7 @@ impl<'a> Engine<'a> {
     pub fn settings(&self) -> Value {
         json!({
             "session_length": self.session_length, "passage_length": self.passage_length, "answer_mode": self.answer_mode,
-            "passages_per_day": self.passages_per_day, "practice_goal": self.practice_goal,
+            "passages_per_day": self.passages_per_day, "practice_goal": self.practice_goal, "explain_new": self.explain_new,
             "level": self.ability(), "level_label": learner::level_label(self.ability()), "ai": self.ai_on,
             "cefr": learner::cefr(self.store),
             "reading": self.reading(),
@@ -2264,6 +2381,9 @@ impl<'a> Engine<'a> {
         }
         if let Some(n) = v["passage_length"].as_u64() {
             self.store.set_pref("passage_length", &n.clamp(3, 12).to_string())?;
+        }
+        if let Some(on) = v["explain_new"].as_bool() {
+            self.store.set_pref("explain_new", if on { "on" } else { "off" })?;
         }
         if let Some(m) = v["answer_mode"].as_str() {
             self.store.set_pref("answer_mode", if m == "quick" { "quick" } else { "typed" })?;

@@ -96,6 +96,8 @@ export interface SummaryView {
   start_level: number;
   level: number;
   level_label: string;
+  /** The band the level alone falls in ("A2"), whatever vocabulary and grammar have yet to show. */
+  level_band: string;
   cefr: Cefr;
   learned: string[];
   stored: { lemma: string; gloss: string }[];
@@ -111,7 +113,8 @@ export interface SessionView {
   target: number;
   done: number;
   phase: Phase;
-  card: { title: string; text: string; example: { latin: string; citation: string; translation: string } | null } | null;
+  /** `intro` marks a construction explained on first meeting: its sentence follows the card. */
+  card: { title: string; text: string; intro: boolean; example: { latin: string; citation: string; translation: string } | null } | null;
   exercise: ExerciseView | null;
   probe: ProbeView | null;
   note: { right: boolean; text: string } | null;
@@ -139,7 +142,11 @@ export interface PassageView {
   results: { question: string; sentence: number; yours: string; model: string | null; result: "correct" | "partial" | "wrong"; comment: string | null }[];
   waiting: boolean;
   reread: boolean;
+  /** Reading on: no questions, and the next passage follows this one. */
+  free: boolean;
   lookups: number;
+  /** Words the learner is not taken to know, with their meanings, given before the reading. */
+  new_words: { lemma: string; long: string; gloss: string }[];
 }
 
 export interface TutorView {
@@ -310,6 +317,8 @@ export interface SettingsView {
   passages_per_day: number;
   practice_goal: number;
   answer_mode: "typed" | "quick";
+  /** Whether a construction is explained the first time a sentence brings it. */
+  explain_new: boolean;
   level: number;
   level_label: string;
   cefr: Cefr;
@@ -329,7 +338,7 @@ export type Action =
   | { type: "drill"; skill: string }
   | { type: "contrast"; id: string }
   | { type: "word"; text: string }
-  | { type: "read"; book_id: number | null }
+  | { type: "read" | "read_on"; book_id: number | null }
   | { type: "read_sentences"; book_id: number }
   | { type: "compose"; topic: string }
   | { type: "focus_text"; text: string }

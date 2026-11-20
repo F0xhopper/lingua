@@ -374,8 +374,12 @@ body {
   color: var(--fg);
 }
 
-/* A versal: the enlarged first letter of a manuscript paragraph. */
-.versal::first-letter {
+/* A versal: the enlarged first letter of a manuscript paragraph. Where the words can be
+   tapped, the letter belongs to the first word and not to the paragraph: the word is then
+   a box of its own that grows to the height of its letter, so its highlight covers the
+   whole of it instead of stopping at the height of the small letters. */
+.versal::first-letter,
+.versal > span:first-child > .word::first-letter {
   font-family: var(--reading-font, var(--font-serif));
   font-size: 2.1em;
   line-height: 0.8;
@@ -383,6 +387,14 @@ body {
   text-transform: uppercase;
   padding-right: 0.04em;
   color: var(--tone-line, var(--accent));
+}
+.versal > span:first-child > .word {
+  display: inline-block;
+}
+/* On the chosen word's dark ground the letter takes the word's colour. */
+.versal > span:first-child > .word[data-open="true"]::first-letter,
+.versal > span:first-child > .word[data-focus="true"]::first-letter {
+  color: inherit;
 }
 
 /* The leaf: the panel every piece of Latin sits on. */
@@ -863,6 +875,10 @@ a.row:hover {
 }
 .word[data-glossed="true"] {
   text-decoration-color: var(--muted);
+}
+/* A word whose meaning was given before the reading: a fainter mark than one looked up. */
+.word[data-given="true"] {
+  text-decoration-color: var(--line-strong, var(--faint));
 }
 .word[data-unsure="true"] {
   text-decoration: underline wavy var(--muted);

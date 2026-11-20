@@ -167,7 +167,7 @@ export function Session({ s }: { s: SessionView }) {
       {s.phase === "answering" && !placing && !write && (
         <Guide id="sentence" title="How a sentence works">
           <ul>
-            <li>Tap any word. <b>Meaning</b> and <b>Parse</b> show what it is; each costs a little of the score and stores the word for review.</li>
+            <li>Tap any word. <b>Meaning</b> and <b>Parse</b> show what it is; each costs a little of the score. A meaning also stores the word for review; a parse does not.</li>
             <li><b>Not sure</b> stores the word without showing it, at no cost.</li>
             <li>Then give the English. Afterwards every word opens freely, and what you missed is tied to the exact Latin words.</li>
           </ul>
@@ -189,7 +189,7 @@ export function Session({ s }: { s: SessionView }) {
       )}
 
       {s.phase === "card" && s.card && (
-        <Card left="Before you begin">
+        <Card left={s.card.intro ? "New in the next sentence" : "Before you begin"}>
           <div className="card-body">
             <h2 className="text-[24px] font-semibold leading-tight tracking-tight">{s.card.title}</h2>
             <p className="prose mt-2 max-w-[62ch] text-muted">{s.card.text}</p>
@@ -204,7 +204,7 @@ export function Session({ s }: { s: SessionView }) {
             )}
             <div className="mt-6 flex justify-end">
               <button className="btn btn-primary" onClick={() => act({ type: "card_continue" })} disabled={working}>
-                Begin <Key />
+                {s.card.intro ? "Show the sentence" : "Begin"} <Key />
               </button>
             </div>
           </div>
@@ -490,7 +490,6 @@ function Feedback({ s, everyWord, setEveryWord, asking, setAsking }: { s: Sessio
   const working = busy !== null;
   const ex = s.exercise!;
   const g = s.grade;
-  const delta = s.applied ? s.applied.after - s.applied.before : 0;
   const score = g ? g.score : s.self_score !== null ? Math.round(s.self_score * 100) : 0;
   const write = s.mode === "write";
   const heading = s.gave_up
@@ -515,15 +514,7 @@ function Feedback({ s, everyWord, setEveryWord, asking, setAsking }: { s: Sessio
                 <span className="text-[18px] font-normal text-faint"> / 100</span>
               </span>
             )}
-            <span className="pb-1">
-              <span className="block font-medium">{heading}</span>
-              {s.applied && !s.retry && Math.abs(delta) >= 0.05 && (
-                <span className="text-[12.5px] text-muted">
-                  Level {s.applied.after.toFixed(1)} ({delta > 0 ? "+" : "−"}
-                  {Math.abs(delta).toFixed(1)})
-                </span>
-              )}
-            </span>
+            <span className="pb-1 font-medium">{heading}</span>
           </div>
 
           {g?.feedback && <p className="prose mt-4 max-w-[64ch]">{g.feedback}</p>}
@@ -663,7 +654,6 @@ function Summary({ s }: { s: SessionView }) {
   const { act, busy } = useTutor();
   const sum = s.summary!;
   const working = busy !== null;
-  const delta = sum.level - sum.start_level;
   const warmup = s.mode === "warmup";
   useEnter(working ? null : () => act(sum.next ? { type: "continue" } : { type: "close" }));
 
@@ -677,13 +667,15 @@ function Summary({ s }: { s: SessionView }) {
           </span>
           <h1 className="title">Your starting point</h1>
           <p className="subtitle mx-auto mt-1 max-w-[52ch]">
-            {sum.level_label}: level {sum.level.toFixed(0)} of 100. Your sentences will start about as hard as the ones you just found comfortable, and keep adjusting from there.
+            Your sentences will start at about {sum.level_band} ({sum.level_label.toLowerCase()}) difficulty, as hard as the ones you just found comfortable, and keep adjusting from there.
           </p>
         </div>
         <Card left="What this means" right={`${sum.cefr.band} · ${sum.cefr.name}`}>
           <div className="card-body text-[13.5px] text-muted">
             <p>
-              The band ({sum.cefr.band}) is separate from the level. It rises only when your vocabulary and grammar have been shown in real work, so it starts low for everyone and catches up as you read.
+              {sum.cefr.band === sum.level_band
+                ? `Your reading level shows as ${sum.cefr.band}.`
+                : `Your reading level shows as ${sum.cefr.band} for now. It rises only when your vocabulary and grammar have been shown in real work, so it starts low for everyone and catches up as you read.`}
             </p>
             <p className="mt-2">If the first sentences feel wrong, the check can be taken again from Settings.</p>
           </div>
@@ -729,7 +721,6 @@ function Summary({ s }: { s: SessionView }) {
               ))}
             </div>
           )}
-          {!warmup && line("Level", <><span className="num font-medium">{sum.level.toFixed(1)}</span> <span className="num text-muted">({delta >= 0 ? "+" : "−"}{Math.abs(delta).toFixed(1)})</span></>)}
           {sum.probes_asked > 0 && !warmup && line("Quick checks", `${sum.probes_right} of ${sum.probes_asked} right`)}
           {sum.learned.length > 0 &&
             line(

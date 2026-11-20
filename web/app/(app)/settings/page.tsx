@@ -163,6 +163,11 @@ export default function SettingsPage() {
             <Choice label="How you answer" value={s.answer_mode} onChange={(v) => save({ answer_mode: v })} options={[{ value: "typed", label: "Typed" }, { value: "quick", label: "Quick" }]} />,
           )}
           {line(
+            "Explain new constructions",
+            "The first time a sentence brings a construction you have not met, a short explanation comes before it. Each is explained once.",
+            <Choice label="Explain new constructions" value={s.explain_new ? "on" : "off"} onChange={(v) => save({ explain_new: v === "on" })} options={[{ value: "on", label: "On" }, { value: "off", label: "Off" }]} />,
+          )}
+          {line(
             "Passages to read each day",
             "Reading is the main part of the day. Each passage is a few sentences in a row from your book.",
             <Choice label="Passages to read each day" value={s.passages_per_day} onChange={(v) => save({ passages_per_day: v })} options={[1, 2, 3, 4].map((n) => ({ value: n, label: String(n) }))} />,

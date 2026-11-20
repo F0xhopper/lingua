@@ -145,14 +145,16 @@ pub fn status_now(st: Option<&SkillState>) -> Status {
     }
 }
 
+/// The name of the band a level falls in, going by the level alone. One set of names serves
+/// for the level and the band, so that "Beginner" means one thing everywhere.
 pub fn level_label(a: f64) -> &'static str {
-    match a as i64 {
-        i64::MIN..=14 => "Beginner",
-        15..=34 => "Primer",
-        35..=54 => "Developing reader",
-        55..=74 => "Confident reader",
-        _ => "Fluent reader",
-    }
+    band_for(a).1
+}
+
+/// (band, name) for a level, going by the level alone: how hard the sentences are, whatever
+/// the vocabulary and grammar have yet to show.
+pub fn band_for(a: f64) -> (&'static str, &'static str) {
+    BANDS.iter().rev().find(|b| a >= b.2).map(|b| (b.0, b.1)).unwrap_or((BANDS[0].0, BANDS[0].1))
 }
 
 // ---------- a CEFR-style reading level ----------
@@ -267,6 +269,19 @@ pub fn cefr(store: &Store) -> Cefr {
         next: BANDS.get(reached + 1).map(|b| b.0),
         needs,
         held: reached < by_level,
+    }
+}
+
+/// Whether a construction of this difficulty is taken as already met by a learner who
+/// starts at this level, before there is any evidence either way. It mirrors what is done
+/// for vocabulary, where the commonest words are assumed from the level: someone placed at
+/// A2 is not treated as new to the genitive, nor someone at B1 to the subjunctive.
+pub fn assumed_grammar(ability: f64, weight: f32) -> bool {
+    match ability {
+        a if a >= 68.0 => true,
+        a if a >= 42.0 => weight <= 2.0,
+        a if a >= 22.0 => weight <= 1.0,
+        _ => false,
     }
 }
 
@@ -542,13 +557,39 @@ pub fn skipped(store: &Store, ex: &Exercise) -> Result<()> {
 }
 
 /// A passage was read: recorded so the day's work and the activity chart include it.
-pub fn record_reading(store: &Store, first_id: i64, sentences: usize, followed: usize, again: bool) -> Result<()> {
+/// A passage was read. `asked` is how many questions were put about it and `right` how many
+/// were answered correctly; both are zero when there were none (the learner marked it
+/// themselves, read it again, or read on without questions).
+pub fn record_reading(store: &Store, first_id: i64, sentences: usize, followed: usize, again: bool, asked: usize, right: usize) -> Result<()> {
     let score = if sentences == 0 { 0.0 } else { followed as f64 / sentences as f64 };
+    let detail = if asked > 0 { format!("{{\"asked\":{asked},\"right\":{right}}}") } else { String::new() };
     store.ux(
-        "INSERT INTO attempts(user_id, ts, source, sentence_id, mode, answer, score, counted, hints, detail, tag) VALUES(?1,?2,'p',?3,?4,'',?5,0,?6,'',NULL)",
-        vals![paths::now(), first_id, if again { "rereading" } else { "reading" }, score, sentences],
+        "INSERT INTO attempts(user_id, ts, source, sentence_id, mode, answer, score, counted, hints, detail, tag) VALUES(?1,?2,'p',?3,?4,'',?5,0,?6,?7,NULL)",
+        vals![paths::now(), first_id, if again { "rereading" } else { "reading" }, score, sentences, detail],
     )?;
     Ok(())
+}
+
+/// The share of a passage's sentences to ask about. It starts at three in four and falls as
+/// the questions keep being answered correctly, so that a reader who is following the text
+/// is checked less and reads more. One slip in the recent passages brings it back up.
+pub fn question_share(store: &Store) -> f64 {
+    let rows = store.uq("SELECT detail FROM attempts WHERE user_id=?1 AND mode='reading' AND detail != '' ORDER BY ts DESC, id DESC LIMIT 5", vals![]);
+    let (mut asked, mut right) = (0i64, 0i64);
+    for r in &rows {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.s(0)) {
+            asked += v["asked"].as_i64().unwrap_or(0);
+            right += v["right"].as_i64().unwrap_or(0);
+        }
+    }
+    if rows.len() < 3 || asked < 6 {
+        return 0.75;
+    }
+    match right as f64 / asked as f64 {
+        r if r >= 0.9 => 1.0 / 3.0,
+        r if r >= 0.75 => 0.5,
+        _ => 0.75,
+    }
 }
 
 pub fn record_probe(store: &Store, skill: &str, correct: bool) -> Result<()> {

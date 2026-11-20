@@ -46,7 +46,7 @@ test("sign in by emailed link, use the app, stay signed in, and sign out", async
 
   // Progress is stored against the account.
   await expect(page.getByRole("list").getByText("Translate 5 sentences")).toBeVisible();
-  await page.locator("aside").getByRole("button", { name: "Practise" }).click();
+  await page.locator("aside").getByRole("button", { name: "Translate" }).click();
   await expect(page.locator("p.latin")).toBeVisible();
   const sentence = ((await page.locator("p.latin").textContent()) ?? "").trim();
 

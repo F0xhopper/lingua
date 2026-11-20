@@ -14,6 +14,7 @@ export default function WordsPage() {
   const { data, error, reload, setData } = useResource<WordsView>("/words");
   const [query, setQuery] = useState("");
   const [onlyDue, setOnlyDue] = useState(false);
+  const [word, setWord] = useState("");
   const working = busy !== null;
 
   const shown = useMemo(() => {
@@ -38,6 +39,24 @@ export default function WordsPage() {
       </PageHeader>
       {error && <ErrorNote message={error} retry={reload} />}
       {!data && !error && <Skeleton />}
+      {data && (
+        <div className="mb-5">
+          <Card left="Drill any word" right="Any form">
+            <form
+              className="card-body flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (word.trim()) void drill(word.trim());
+              }}
+            >
+              <input className="field serif !py-2 !text-[17px]" placeholder="e.g. dico, gratia, venit" value={word} onChange={(e) => setWord(e.target.value)} lang="la" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label="Word to drill" />
+              <button className="btn btn-primary flex-none" disabled={working || !word.trim()}>
+                Drill
+              </button>
+            </form>
+          </Card>
+        </div>
+      )}
       {data && data.words.length === 0 && (
         <Empty motto="Tabula rasa" meaning="A clean slate">
           Words appear here as you look them up or miss them while practising and reading.

@@ -74,7 +74,7 @@ export default function TodayPage() {
         </div>
         {data.all_done && !resuming ? (
           <button className="btn btn-lg" onClick={() => start({ type: "practise" })} disabled={working}>
-            Practise more
+            Translate more
           </button>
         ) : (
           <button className="btn btn-primary btn-lg w-full sm:w-auto" onClick={go} disabled={working}>

@@ -14,7 +14,6 @@ export default function DrillPage() {
   const router = useRouter();
   const { act, busy, safely } = useTutor();
   const { data, error, reload, setData } = useResource<SkillsView>("/skills");
-  const [word, setWord] = useState("");
   const [wish, setWish] = useState("");
   const working = busy !== null;
 
@@ -66,36 +65,20 @@ export default function DrillPage() {
             <ArrowRight size={18} className="flex-none text-faint" />
           </button>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            <Card left="A word" right="Any form">
-              <form
-                className="card-body flex gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (word.trim()) void start({ type: "word", text: word.trim() });
-                }}
-              >
-                <input className="field serif !py-2 !text-[17px]" placeholder="e.g. dico, gratia, venit" value={word} onChange={(e) => setWord(e.target.value)} lang="la" autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-label="Word to drill" />
-                <button className="btn btn-primary flex-none" disabled={working || !word.trim()}>
-                  Drill
-                </button>
-              </form>
-            </Card>
-            <Card left="In your own words" right={data.ai ? "" : "Needs the model"}>
-              <form
-                className="card-body flex gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void describe();
-                }}
-              >
-                <input className="field !py-2" placeholder="e.g. more subjunctives, no gerunds for now" value={wish} onChange={(e) => setWish(e.target.value)} disabled={!data.ai} maxLength={500} aria-label="What you want to work on" />
-                <button className="btn flex-none" disabled={working || !data.ai || !wish.trim()}>
-                  Set
-                </button>
-              </form>
-            </Card>
-          </div>
+          <Card left="In your own words" right={data.ai ? "" : "Needs the model"}>
+            <form
+              className="card-body flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void describe();
+              }}
+            >
+              <input className="field !py-2" placeholder="e.g. more subjunctives, no gerunds for now" value={wish} onChange={(e) => setWish(e.target.value)} disabled={!data.ai} maxLength={500} aria-label="What you want to work on" />
+              <button className="btn flex-none" disabled={working || !data.ai || !wish.trim()}>
+                Set
+              </button>
+            </form>
+          </Card>
 
           <Card left="Confusable pairs">
             <div className="grid sm:grid-cols-2">

@@ -195,13 +195,15 @@ test("drills: a card first, then which-is-it before translating; focus and word 
   await page.getByRole("button", { name: "Clear focus and avoid" }).click();
   await expect(dative.getByRole("button", { name: "Avoid Dative" })).toHaveAttribute("aria-pressed", "false");
 
+  // Drilling a word is done from the Words page.
+  await open(page, "Words");
   await page.getByLabel("Word to drill").fill("discipulus");
   await page.getByLabel("Word to drill").press("Enter");
   await expect(page.getByText("Word drill: discipulus")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
 
   // A word that is not in the corpus is reported, not silently ignored.
-  await open(page, "Drill");
+  await open(page, "Words");
   await page.getByLabel("Word to drill").fill("zzzz");
   await page.getByLabel("Word to drill").press("Enter");
   await expect(page.getByText('No sentences with "zzzz" in the current sources.')).toBeVisible();

@@ -24,7 +24,7 @@ type Item = { label: string; href?: string; data?: string; start?: Action; icon:
 const NAV: Item[] = [
   { label: "Today", href: "/", data: "/today", icon: Home },
   { label: "Read", href: "/read", data: "/books", icon: BookOpen, tone: TONE.read },
-  { label: "Practise", start: { type: "practise" }, icon: PenLine, tone: TONE.practise },
+  { label: "Translate", start: { type: "practise" }, icon: PenLine, tone: TONE.practise },
   { label: "Drill", href: "/drill", data: "/skills", icon: Dumbbell, tone: TONE.drill },
   { label: "Review", start: { type: "review" }, icon: Repeat2, tone: TONE.review },
   { label: "Words", href: "/words", data: "/words", icon: Bookmark, tone: TONE.words },

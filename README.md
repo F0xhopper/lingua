@@ -100,7 +100,7 @@ The Fly.io app is defined in `fly.toml`: one small machine in London that stops 
 | Menu | What it does |
 |---|---|
 | Read | The main activity. A passage of consecutive sentences to read for meaning, then a few questions; you translate only the sentences you did not follow. The books are laid out as a path from the easiest (John) to the hardest, with how each sits against your level; the app recommends the next one and moves you on when a book is finished, and you can read any book at any time. Passages come back to be read again after about 3 and 10 days |
-| Practise | A short translation check beside the reading: a few sentences at your level, mostly from the book you are in, with at most a word or two you do not know, weighted towards weak or rusty skills, your focus list and words due for review |
+| Translate | A short translation check beside the reading: a few sentences at your level, mostly from the book you are in, with at most a word or two you do not know, weighted towards weak or rusty skills, your focus list and words due for review |
 | Drill | One construction, a confusable pair mixed together, or a word, easiest first, after a short explainer. Also an eight-question forms warm-up |
 | Review | Sentences you missed, and a fresh sentence for every word that is due |
 | Words | Every word you looked up, marked or got wrong, with when it is next due |

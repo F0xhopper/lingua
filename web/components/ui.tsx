@@ -26,9 +26,9 @@ export function PageHeader({ title, children }: { title: ReactNode; children?: R
 }
 
 /** A panel with an optional plain title and a quiet note on the right. */
-export function Card({ left, right, children, className = "" }: { left?: ReactNode; right?: ReactNode; children: ReactNode; className?: string }) {
+export function Card({ left, right, children, className = "", id }: { left?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id?: string }) {
   return (
-    <section className={`card ${className}`}>
+    <section className={`card ${className}`} id={id}>
       {(left || right) && (
         <div className="card-head">
           <span>{left}</span>

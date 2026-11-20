@@ -87,7 +87,7 @@ export default function ReadPage() {
               )}
               {!b.finished && (
                 <>
-                  <button className="btn btn-sm btn-quiet" onClick={() => start({ type: "read_sentences", book_id: b.id })} disabled={working} title="Translate it one sentence at a time">
+                  <button className="btn btn-sm btn-quiet" onClick={() => start({ type: "read_sentences", book_id: b.id })} disabled={working} aria-label={`${b.name}: translate it one sentence at a time`}>
                     By sentence
                   </button>
                   <button className={`btn btn-sm ${current ? "btn-primary" : ""}`} onClick={() => start({ type: "read", book_id: b.id })} disabled={working}>
@@ -141,6 +141,16 @@ export default function ReadPage() {
             <p className="px-[22px] pb-1 pt-1 text-[13px] text-muted">
               The books are in order of difficulty, so each one prepares you for the next. You can read any of them at any time.
             </p>
+            <dl className="mx-[22px] mb-2 mt-2 grid gap-x-6 gap-y-1.5 rounded-xl bg-raised px-4 py-3 text-[12.5px] sm:grid-cols-2">
+              <div>
+                <dt className="font-semibold">Begin / Read on</dt>
+                <dd className="text-muted">A passage of a few sentences to read for meaning, then questions. You translate only what you did not follow. This is the usual way.</dd>
+              </div>
+              <div>
+                <dt className="font-semibold">By sentence</dt>
+                <dd className="text-muted">The same text one sentence at a time, each translated in full. Slower and stricter: for a book you want to work through closely.</dd>
+              </div>
+            </dl>
             <div>{whole.map((b, i) => row(b, i))}</div>
           </Card>
 
@@ -151,7 +161,7 @@ export default function ReadPage() {
           )}
 
           <p className="text-[12.5px] text-faint">
-            Text and annotation: the PROIEL treebank of Jerome&rsquo;s Vulgate. The edition has no punctuation or capitals. Hebrews and the shorter letters are only partly annotated.
+            Text and annotation: the PROIEL treebank of Jerome&rsquo;s Vulgate, which has no punctuation. The commas, stops and question marks shown are worked out from its syntax, so a question with no question word still ends in a full stop; they can be turned off in Settings. Hebrews and the shorter letters are only partly annotated.
           </p>
         </div>
       )}

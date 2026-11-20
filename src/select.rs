@@ -325,6 +325,50 @@ pub fn reviews_waiting(store: &Store) -> usize {
     sentences.len() + store.lemmas_due().iter().filter(|l| !covered.contains(*l)).count()
 }
 
+/// A short sentence of about a given difficulty, for the placement check.
+pub fn near(store: &Store, difficulty: f64, exclude: &[i64]) -> Option<i64> {
+    let mut span = 4.0;
+    while span <= 40.0 {
+        let mut cands = candidates(store, "s.n_tokens BETWEEN 4 AND 14 AND s.reference != ''", difficulty - span, difficulty + span, 60);
+        cands.retain(|c| !exclude.contains(&c.id));
+        if let Some(c) = cands.choose(&mut rand::thread_rng()) {
+            return Some(c.id);
+        }
+        span *= 2.0;
+    }
+    None
+}
+
+/// Sentences to put into Latin. Each is short, within the learner's reach, and the only
+/// sentence of its verse, so that the English reference says what the Latin says and no more.
+pub fn to_write(store: &Store, n: usize) -> Vec<i64> {
+    let ability = store.ability().unwrap_or(learner::START_LEVEL);
+    let scope = store.scope().sql();
+    let recent = not_recent(store);
+    let alone = "s.verse_start = s.verse_end AND NOT EXISTS (SELECT 1 FROM sentences o WHERE o.book_id = s.book_id AND o.chapter = s.chapter AND o.id != s.id
+                 AND o.verse_start <= s.verse_end AND o.verse_end >= s.verse_start)";
+    let short = "s.n_tokens BETWEEN 3 AND 9 AND s.reference != ''";
+    // The English must be about as long as the Latin: a longer verse has words that were
+    // left out of the corpus, and would ask for Latin that is not there to compare with.
+    let fits = "length(s.reference) - length(replace(s.reference, ' ', '')) + 1 <= s.n_tokens * 2 + 3";
+    let mut out: Vec<i64> = Vec::new();
+    for cond in [format!("{scope} AND {recent} AND {short} AND {alone} AND {fits}"), format!("{short} AND {alone} AND {fits}")] {
+        // Easiest first: writing Latin is much harder than reading it.
+        let mut cands = candidates(store, &cond, 0.0, (ability + 4.0).max(20.0), 400);
+        cands.retain(|c| !out.contains(&c.id));
+        count_unknown(store, &mut cands);
+        cands.retain(|c| c.unknown <= 1);
+        cands.shuffle(&mut rand::thread_rng());
+        out.extend(cands.iter().map(|c| c.id).take(n - out.len()));
+        if out.len() >= n {
+            break;
+        }
+    }
+    let order: HashMap<i64, f64> = out.iter().filter_map(|id| store.corpus.query_row("SELECT difficulty FROM sentences WHERE id=?1", params![id], |r| r.get(0)).ok().map(|d| (*id, d))).collect();
+    out.sort_by(|a, b| order.get(a).partial_cmp(&order.get(b)).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
 /// The sentences of a passage read before, for reading again.
 pub fn passage_range(store: &Store, book_id: i64, first: i64, last: i64) -> Vec<i64> {
     let mut out = Vec::new();

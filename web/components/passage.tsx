@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ArrowRight, Check, Minus, X } from "lucide-react";
+import { Guide } from "@/components/guide";
 import { Latin } from "@/components/latin";
 import { Pilcrow } from "@/components/ornaments";
 import { Card, Working } from "@/components/ui";
@@ -39,6 +40,16 @@ export function Passage({ p }: { p: PassageView }) {
           Leave
         </button>
       </div>
+
+      {p.phase === "reading" && (
+        <Guide id="reading" title="How reading works">
+          <ul>
+            <li>Read the passage through for its meaning. Do not translate it word by word.</li>
+            <li>Tap any word for its <b>Meaning</b> or its <b>Parse</b>. Looking a word up is free here, and stores it for review.</li>
+            <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : "Afterwards you answer a few questions in English, or mark what you did not follow, and translate only those sentences."}</li>
+          </ul>
+        </Guide>
+      )}
 
       <div className="leaf space-y-4">
         {p.sentences.map((s, i) => (

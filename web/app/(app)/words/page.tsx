@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Card, Empty, ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { plural, relativeDay } from "@/lib/format";
+import { useReading } from "@/lib/hooks";
 import { useResource, useTutor } from "@/lib/tutor";
 import type { WordsView } from "@/lib/types";
 
@@ -16,6 +17,7 @@ export default function WordsPage() {
   const [onlyDue, setOnlyDue] = useState(false);
   const [word, setWord] = useState("");
   const working = busy !== null;
+  const macrons = useReading().reading.macrons === "on";
 
   const shown = useMemo(() => {
     if (!data) return [];
@@ -80,7 +82,7 @@ export default function WordsPage() {
                 <div key={w.lemma} className="row flex-wrap">
                   <span className="min-w-[9rem] flex-1">
                     <span className="serif text-[19px] italic" lang="la">
-                      {w.lemma}
+                      {(macrons && w.long) || w.lemma}
                     </span>
                     <span className="block text-[13px] text-muted">{w.gloss || "no gloss recorded"}</span>
                   </span>

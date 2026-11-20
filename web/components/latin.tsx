@@ -1,6 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Square, Volume2 } from "lucide-react";
+import { useReading } from "@/lib/hooks";
+import { speak, stopSpeaking } from "@/lib/speak";
+import { useTutor } from "@/lib/tutor";
 import type { WordView } from "@/lib/types";
 
 interface Props {
@@ -24,14 +28,57 @@ interface Props {
   versal?: boolean;
 }
 
+/** The sentence as plain text: the words, joined as they are written. */
+export function plainText(words: WordView[]): string {
+  return words
+    .map((w) => w.form + (w.glue ? "" : " "))
+    .join("")
+    .trim();
+}
+
+/** The dictionary form to show: with its long vowels marked when the reader asked for that. */
+export function headword(w: { lemma: string | null; long?: string | null }, macrons: boolean): string {
+  return (macrons && w.long) || w.lemma || "";
+}
+
+/** A button that reads a sentence aloud, and stops it when pressed again. */
+export function Listen({ text, className = "" }: { text: string; className?: string }) {
+  const { say } = useTutor();
+  const [playing, setPlaying] = useState(false);
+  // Leaving the page stops the voice.
+  useEffect(() => () => stopSpeaking(), []);
+  return (
+    <button
+      className={`btn btn-sm btn-quiet !h-8 !px-2.5 ${className}`}
+      aria-pressed={playing}
+      aria-label={playing ? "Stop reading aloud" : "Listen to this sentence"}
+      title="Read aloud, in the Church's pronunciation"
+      onClick={() => {
+        if (playing) {
+          stopSpeaking();
+          return setPlaying(false);
+        }
+        if (speak(text, () => setPlaying(false))) setPlaying(true);
+        else say("This device has no voice that can read Latin aloud. An Italian voice, installed in its settings, will do.");
+      }}
+    >
+      {playing ? <Square size={13} /> : <Volume2 size={15} />}
+      <span className="text-[12.5px]">{playing ? "Stop" : "Listen"}</span>
+    </button>
+  );
+}
+
 /**
  * A line of Latin whose words can be tapped. The chosen word's details appear in a strip
  * below the line, which works the same with a mouse and a thumb.
  */
 export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked, onPick, small, busy, sealed, versal }: Props) {
   const [open, setOpen] = useState<number | null>(null);
+  const { reading } = useReading();
   const interactive = Boolean(onGloss || onPick) || words.some((w) => w.gloss);
   const w = open !== null ? words[open] : null;
+  const marks = reading.punctuation === "on";
+  const macrons = reading.macrons === "on";
 
   return (
     <div>
@@ -60,19 +107,22 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
                 }
               }}
             >
-              {word.form}
+              {/* A sentence begins with a capital, as printed editions have it. */}
+              {marks && i === 0 ? word.form.charAt(0).toUpperCase() + word.form.slice(1) : word.form}
             </span>
+            {marks && word.after}
             {word.glue ? "" : " "}
           </span>
         ))}
       </p>
+      {reading.audio === "on" && words.length > 0 && <Listen text={plainText(words)} className="mt-1 -ml-2.5" />}
 
       {w && open !== null && !onPick && (
         <div className="inset rise mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5" aria-live="polite">
           <span className="serif text-[19px] italic" lang="la">{w.form}</span>
           {!sealed && w.gloss !== null ? (
             <span className="min-w-0 flex-1 text-[13.5px]">
-              <span className="serif text-[16px]">{w.lemma}</span>
+              <span className="serif text-[16px]" lang="la">{headword(w, macrons)}</span>
               <span className="text-muted"> — {w.gloss || "no gloss recorded"}</span>
               {w.parse && <span className="mt-0.5 block text-[12.5px] text-muted">{w.parse}</span>}
             </span>
@@ -112,13 +162,15 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
 
 /** Every word with its dictionary form, meaning and parse. */
 export function WordTable({ words }: { words: WordView[] }) {
+  const { reading } = useReading();
+  const macrons = reading.macrons === "on";
   return (
     <div className="inset divide-y divide-line overflow-hidden">
       {words.map((w, i) => (
         <div key={i} className="grid grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)] gap-x-4 px-3.5 py-2 sm:grid-cols-[9rem_minmax(0,1fr)]">
           <span className="serif text-[17px] italic">{w.form}</span>
           <span className="min-w-0 text-[13.5px]">
-            <span className="serif text-[15.5px]">{w.lemma}</span>
+            <span className="serif text-[15.5px]" lang="la">{headword(w, macrons)}</span>
             <span className="text-muted"> — {w.gloss || "no gloss recorded"}</span>
             <span className="block text-[12px] text-faint">{w.parse}</span>
           </span>

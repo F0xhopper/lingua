@@ -32,6 +32,6 @@ export function modeTone(mode: string): string {
   if (mode === "review") return TONE.review;
   if (mode === "drill" || mode === "contrast" || mode === "warmup") return TONE.drill;
   if (mode === "readthrough" || mode === "passage") return TONE.read;
-  if (mode === "compose") return TONE.compose;
+  if (mode === "compose" || mode === "write") return TONE.compose;
   return TONE.practise;
 }

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Dumbbell, Feather, Home, LogOut, Moon, MoreHorizontal, PenLine, Repeat2, Search, Settings, Sun, X } from "lucide-react";
+import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Home, Library, LogOut, Moon, MoreHorizontal, PenLine, Search, Settings, Sun, X } from "lucide-react";
 import { Logo, TutorMark } from "@/components/ornaments";
 import { Palette } from "@/components/palette";
 import { Shortcuts } from "@/components/shortcuts";
@@ -16,32 +16,34 @@ import { applyReading, parseReading, storedReading } from "@/lib/reading";
 import { supabase } from "@/lib/supabase/client";
 import { TONE, toneVars } from "@/lib/tones";
 import { prefetch, TutorProvider, useTutor } from "@/lib/tutor";
-import type { Action, SettingsView } from "@/lib/types";
+import type { SettingsView } from "@/lib/types";
 
-/** `data` is what the page loads, so it can be fetched as soon as its link is pointed at. */
-type Item = { label: string; href?: string; data?: string; start?: Action; icon: typeof BookOpen; tone?: string; foot?: boolean };
+/**
+ * Every entry is a place to go: nothing in the navigation starts a session by itself.
+ * `data` is what the page loads, so it can be fetched as soon as its link is pointed at.
+ */
+type Item = { label: string; href: string; data?: string; icon: typeof BookOpen; tone?: string; foot?: boolean };
 
 const NAV: Item[] = [
   { label: "Today", href: "/", data: "/today", icon: Home },
   { label: "Read", href: "/read", data: "/books", icon: BookOpen, tone: TONE.read },
-  { label: "Translate", start: { type: "practise" }, icon: PenLine, tone: TONE.practise },
-  { label: "Drill", href: "/drill", data: "/skills", icon: Dumbbell, tone: TONE.drill },
-  { label: "Review", start: { type: "review" }, icon: Repeat2, tone: TONE.review },
+  { label: "Practise", href: "/practise", data: "/skills", icon: PenLine, tone: TONE.practise },
   { label: "Words", href: "/words", data: "/words", icon: Bookmark, tone: TONE.words },
-  { label: "Compose", href: "/compose", icon: Feather, tone: TONE.compose },
+  { label: "Grammar", href: "/grammar", data: "/grammar", icon: Library, tone: TONE.drill },
   { label: "Progress", href: "/progress", data: "/progress", icon: BarChart3, foot: true },
   { label: "Settings", href: "/settings", data: "/settings", icon: Settings, foot: true },
 ];
 
-const TABS = ["Today", "Read", "Drill", "Words"];
+/** The four things done every day sit on a phone's tab bar; the rest are under More. */
+const TABS = ["Today", "Read", "Practise", "Words"];
 
 /** The second key of "G then …": where each letter goes. */
-const GO: Record<string, string> = { t: "/", r: "/read", d: "/drill", w: "/words", p: "/progress", s: "/settings" };
+const GO: Record<string, string> = { t: "/", r: "/read", d: "/practise", w: "/words", g: "/grammar", p: "/progress", s: "/settings" };
 
 function Frame({ children }: { children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
-  const { view, act, busy, notice, dismiss } = useTutor();
+  const { view, notice, noticeLink, dismiss } = useTutor();
   const { theme, toggle } = useTheme();
   const [email, setEmail] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -150,21 +152,17 @@ function Frame({ children }: { children: ReactNode }) {
   }, []);
 
   const inSession = Boolean((view?.session && view.session.phase !== "summary") || view?.passage);
-  const go = async (item: Item) => {
-    setMore(false);
-    if (item.start) {
-      const v = await act(item.start);
-      if (v?.session || v?.passage) router.push("/session");
-    }
-  };
+  // What is waiting for review is shown beside Practise, where reviewing is done.
+  const due = view?.due ?? 0;
   const signOut = async () => {
     await supabase()?.auth.signOut();
     reloadTo("/login");
   };
 
   const entry = (item: Item, kind: "nav" | "tab") => {
-    const active = item.href ? path === item.href : false;
+    const active = path === item.href;
     const Icon = item.icon;
+    const badge = item.label === "Practise" && due > 0 ? (due > 99 ? "99+" : String(due)) : null;
     // Items with a pastel carry dark ink on it; the rest invert with the theme.
     const style = (item.tone ? { ...toneVars(item.tone), "--tone-ink": "var(--ink)" } : {}) as CSSProperties;
     const inner =
@@ -173,16 +171,30 @@ function Frame({ children }: { children: ReactNode }) {
           <span className="tile tile-sm">
             <Icon size={16} strokeWidth={1.7} />
           </span>
-          <span>{item.label}</span>
+          <span className="flex-1">{item.label}</span>
+          {badge && (
+            <span className="badge" title={`${due} due for review`}>
+              {badge}
+              <span className="sr-only"> due for review</span>
+            </span>
+          )}
         </>
       ) : (
         <>
-          <Icon size={21} strokeWidth={1.9} />
+          <span className="relative">
+            <Icon size={21} strokeWidth={1.9} />
+            {badge && (
+              <span className="badge badge-dot">
+                {badge}
+                <span className="sr-only"> due for review</span>
+              </span>
+            )}
+          </span>
           <span>{item.label}</span>
         </>
       );
     const cls = kind === "nav" ? "nav-item" : "tab-item";
-    return item.href ? (
+    return (
       <Link
         key={item.label}
         href={item.href}
@@ -197,10 +209,6 @@ function Frame({ children }: { children: ReactNode }) {
       >
         {inner}
       </Link>
-    ) : (
-      <button key={item.label} className={cls} style={style} onClick={() => go(item)} disabled={busy !== null}>
-        {inner}
-      </button>
     );
   };
 
@@ -261,6 +269,11 @@ function Frame({ children }: { children: ReactNode }) {
         {notice && (
           <div className="toast" role="status" aria-live="polite">
             <span className="flex-1">{notice}</span>
+            {noticeLink && (
+              <Link href={noticeLink.href} className="toast-action" onClick={dismiss}>
+                {noticeLink.label}
+              </Link>
+            )}
             <button onClick={dismiss} aria-label="Dismiss" className="opacity-60 hover:opacity-100">
               <X size={15} />
             </button>

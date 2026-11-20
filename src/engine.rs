@@ -117,6 +117,12 @@ pub struct Session {
     /// When the current wait for the model began (grading, or a question).
     #[serde(default)]
     pub waiting_since: i64,
+    /// In the placement check: the difficulty being tried now.
+    #[serde(default)]
+    pub place: Option<f64>,
+    /// When writing Latin: true once the learner has asked to see the words to use.
+    #[serde(default)]
+    pub bank: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -205,7 +211,15 @@ const WAIT_LIMIT: i64 = 300;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
     // Starting something.
-    Step,
+    /// The next step of today's plan, or the one at `index` when a particular step is chosen.
+    Step {
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    /// A few sentences of rising difficulty, to find where to start.
+    Placement,
+    /// English sentences to put into Latin.
+    Write,
     Practise,
     Review,
     Warmup,
@@ -224,6 +238,10 @@ pub enum Action {
     Gloss { word: usize },
     Parse { word: usize },
     Unsure { word: usize },
+    /// When writing Latin: show the dictionary forms of the words the sentence needs.
+    WordBank,
+    /// A first-time explanation has been read and should not be shown again.
+    Seen { guide: String },
     Answer { text: String },
     Reveal,
     Rate { rating: usize, #[serde(default)] missed: Vec<usize> },
@@ -253,6 +271,7 @@ pub enum Action {
 /// Work for the model.
 pub enum Job {
     Grade { seq: u64, ex: Box<Exercise>, answer: String, hints: Vec<String> },
+    GradeLatin { seq: u64, ex: Box<Exercise>, answer: String },
     Ask { seq: u64, ex: Box<Exercise>, answer: String, question: String },
     Questions { seq: u64, sents: Vec<Exercise>, n: usize },
     Check { seq: u64, sents: Vec<Exercise>, qs: Vec<PQuestion>, answers: Vec<String> },
@@ -272,6 +291,7 @@ impl Job {
         let s = |e: anyhow::Error| e.to_string();
         match self {
             Job::Grade { seq, ex, answer, hints } => Done::Graded { seq, res: ai.grade(&ex, &answer, &hints).map_err(s) },
+            Job::GradeLatin { seq, ex, answer } => Done::Graded { seq, res: ai.grade_latin(&ex, &answer).map_err(s) },
             Job::Ask { seq, ex, answer, question } => Done::Answer { seq, res: ai.ask(&ex, &answer, &question).map_err(s) },
             Job::Questions { seq, sents, n } => Done::Questions { seq, res: ai.passage_questions(&sents, n).map_err(s) },
             Job::Check { seq, sents, qs, answers } => Done::Checked { seq, res: ai.check_answers(&sents, &qs, &answers).map_err(s) },
@@ -431,7 +451,7 @@ impl<'a> Engine<'a> {
 
         let drilled = self.store.drilled_today();
         if let Some(tag) = drilled.first() {
-            // One drill a day is the plan; further ones stay available from the Drill page.
+            // One drill a day is the plan; further ones stay available under Practise.
             let name = learner::contrast(tag).map(|c| c.name).or_else(|| skills::skill(tag).map(|s| s.name)).unwrap_or("a skill");
             steps.push(Step { kind: StepKind::Practise, title: format!("Drill: {name}"), reason: "drilled today".into(), done: true });
         } else if let Some(rec) = learner::recommend(self.store) {
@@ -508,6 +528,8 @@ impl<'a> Engine<'a> {
             new_words: Vec::new(),
             stored: Vec::new(),
             waiting_since: 0,
+            place: None,
+            bank: false,
         });
         if !has_card {
             self.next_exercise(st);
@@ -516,6 +538,24 @@ impl<'a> Engine<'a> {
 
     fn start_adaptive(&self, st: &mut State) {
         self.start_session(st, "adaptive", "Practice".into(), VecDeque::new(), self.practice_goal, None);
+    }
+
+    /// Six short sentences, each harder or easier than the last according to how the one
+    /// before went. Nothing is recorded but where the learner ends up.
+    fn start_placement(&self, st: &mut State) {
+        self.start_session(st, "placement", "Placement check".into(), VecDeque::new(), PLACEMENT_STEPS.len(), None);
+    }
+
+    /// English to put into Latin: short sentences whose English says just what the Latin does.
+    fn start_write(&self, st: &mut State) {
+        let ids = select::to_write(self.store, self.session_length.min(5));
+        if ids.is_empty() {
+            st.notice = Some("No sentences short enough to write in the current sources. Widen them in Settings.".into());
+            return;
+        }
+        let n = ids.len();
+        let q = ids.into_iter().map(|i| (Source::Vulgate, i)).collect();
+        self.start_session(st, "write", "Write Latin".into(), q, n, None);
     }
 
     fn start_warmup(&self, st: &mut State) {
@@ -637,7 +677,14 @@ impl<'a> Engine<'a> {
         if s.mode == "warmup" {
             return self.next_warmup(st);
         }
-        let next = if s.mode == "adaptive" { select::pick_adaptive(self.store, &s.seen).map(|id| (Source::Vulgate, id)) } else { s.queue.pop_front() };
+        let next = match s.mode.as_str() {
+            "adaptive" => select::pick_adaptive(self.store, &s.seen).map(|id| (Source::Vulgate, id)),
+            "placement" => {
+                let at = *s.place.get_or_insert(PLACEMENT_START);
+                select::near(self.store, at, &s.seen).map(|id| (Source::Vulgate, id))
+            }
+            _ => s.queue.pop_front(),
+        };
         let Some((source, id)) = next else {
             return self.enter_summary(st);
         };
@@ -647,7 +694,9 @@ impl<'a> Engine<'a> {
                     s.seen.push(id);
                 }
                 let lemmas: Vec<String> = ex.words.iter().map(|w| w.lemma.clone()).collect();
-                s.new_words = if source == Source::Vulgate { select::unknown_words(self.store, &lemmas) } else { Vec::new() };
+                // Words are only flagged as new where the Latin is in front of the learner to read.
+                let flag = source == Source::Vulgate && !matches!(s.mode.as_str(), "placement" | "write");
+                s.new_words = if flag { select::unknown_words(self.store, &lemmas) } else { Vec::new() };
                 let spot = s.contrast.as_deref().and_then(learner::contrast).map(|c| {
                     let has_a = ex.skills.iter().any(|k| k == c.a);
                     Probe {
@@ -722,10 +771,25 @@ impl<'a> Engine<'a> {
         }
         s.answer = answer.clone();
         let ex = s.ex.clone()?;
+        if s.mode == "placement" {
+            // Placement is quick: the learner compares and says how it went.
+            s.phase = Phase::SelfGrade;
+            return None;
+        }
+        if s.mode == "write" && same_latin(&answer, &ex.text) {
+            // Word for word the Vulgate's own: nothing for anyone to judge.
+            s.note = Some((true, "The same words as the Vulgate.".into()));
+            s.phase = Phase::SelfGrade;
+            self.rate(st, 4, &[]);
+            return None;
+        }
         if self.ai_on {
             s.seq += 1;
             s.phase = Phase::Grading;
             s.waiting_since = paths::now();
+            if s.mode == "write" {
+                return Some(Job::GradeLatin { seq: s.seq, ex: Box::new(ex), answer });
+            }
             Some(Job::Grade { seq: s.seq, ex: Box::new(ex), answer, hints: Self::hint_lemmas(s) })
         } else {
             s.phase = Phase::SelfGrade;
@@ -746,8 +810,10 @@ impl<'a> Engine<'a> {
             }
             Ok(g) => {
                 let Some(ex) = s.ex.clone() else { return };
+                let write = s.mode == "write";
                 let hints = Self::hint_lemmas(s);
-                let penalty = (0.05 * hints.len() as f64).min(0.25);
+                // Asking for the words to use costs a little, as a look-up does.
+                let penalty = if write { if s.bank { 0.1 } else { 0.0 } } else { (0.05 * hints.len() as f64).min(0.25) };
                 let score = (g.score as f64 / 100.0 - penalty).max(0.0);
                 let mut skills_out = Vec::new();
                 for r in &g.skill_results {
@@ -763,11 +829,14 @@ impl<'a> Engine<'a> {
                 }
                 let mut missed = hints.clone();
                 for l in g.missed_lemmas.iter().chain(lemmas_at(Some(&ex), &s.unsure).iter()) {
-                    if ex.words.iter().any(|w| &w.lemma == l) && !missed.contains(l) {
+                    // A word not found when writing is not a word that could not be read.
+                    if !write && ex.words.iter().any(|w| &w.lemma == l) && !missed.contains(l) {
                         missed.push(l.clone());
                     }
                 }
-                let out = Outcome { score, counted: !s.retry && ex.source == Source::Vulgate, skills: skills_out, missed, hints: hints.len(), evidence: 1.0, tag: s.tag.clone(), retry: s.retry };
+                // Writing Latin trains the skills but says nothing about reading level.
+                let counted = !s.retry && !write && ex.source == Source::Vulgate;
+                let out = Outcome { score, counted, skills: skills_out, missed, hints: hints.len(), evidence: 1.0, tag: s.tag.clone(), retry: s.retry };
                 let detail = serde_json::to_string(&g).unwrap_or_default();
                 s.grade = Some(g);
                 self.finish_attempt(st, out, &detail);
@@ -782,8 +851,12 @@ impl<'a> Engine<'a> {
         }
         let Some(ex) = s.ex.clone() else { return };
         let score = [0.1, 0.45, 0.75, 1.0][rating - 1];
+        if s.mode == "placement" {
+            return self.placement_step(st, rating, score);
+        }
+        let write = s.mode == "write";
         let hints = Self::hint_lemmas(s);
-        let adj = (score - (0.05 * hints.len() as f64).min(0.25)).max(0.0);
+        let adj = if write { (score - if s.bank { 0.1 } else { 0.0 }).max(0.0) } else { (score - (0.05 * hints.len() as f64).min(0.25)).max(0.0) };
         let mut missed = hints.clone();
         let tapped: BTreeSet<usize> = missed_idx.iter().copied().chain(s.unsure.iter().copied()).collect();
         for l in lemmas_at(Some(&ex), &tapped) {
@@ -794,14 +867,41 @@ impl<'a> Engine<'a> {
         let skills_out = learner::attribute(self.store, &ex.skills, score, !missed.is_empty());
         s.self_score = Some(score);
         s.error = None;
-        let out = Outcome { score: adj, counted: !s.retry && ex.source == Source::Vulgate, skills: skills_out, missed, hints: hints.len(), evidence: 0.5, tag: s.tag.clone(), retry: s.retry };
+        let counted = !s.retry && !write && ex.source == Source::Vulgate;
+        let out = Outcome { score: adj, counted, skills: skills_out, missed, hints: hints.len(), evidence: 0.5, tag: s.tag.clone(), retry: s.retry };
         self.finish_attempt(st, out, &format!("{{\"self\":{rating}}}"));
+    }
+
+    /// One sentence of the placement check has been rated: move up or down, and at the end
+    /// set the level. Nothing else is recorded, so the check leaves no mark on the record.
+    fn placement_step(&self, st: &mut State, rating: usize, score: f64) {
+        let Some(s) = st.session.as_mut() else { return };
+        let step = PLACEMENT_STEPS[s.done.min(PLACEMENT_STEPS.len() - 1)];
+        let at = s.place.unwrap_or(PLACEMENT_START);
+        let moved = at + step * [-1.0, -0.5, 0.5, 1.0][rating - 1];
+        s.place = Some(moved.clamp(2.0, 80.0));
+        s.scores.push(score);
+        s.done += 1;
+        if s.done >= s.target {
+            // Where the sentences stopped being comfortable, with a little in hand; someone
+            // who could not follow the easiest ones starts at the very beginning.
+            let level = if moved < 12.0 { PLACEMENTS[0].2 } else { (moved + 4.0).min(72.0) };
+            let _ = self.store.set_ability(level);
+            let _ = self.store.set_pref("welcomed", "1");
+            s.start_ability = level;
+        }
+        self.next_exercise(st);
     }
 
     fn give_up(&self, st: &mut State) {
         let Some(s) = st.session.as_mut() else { return };
         if s.phase != Phase::Answering {
             return;
+        }
+        if s.mode == "placement" {
+            // Not being able to say anything is an answer: the sentence was too hard.
+            s.phase = Phase::SelfGrade;
+            return self.rate(st, 1, &[]);
         }
         let Some(ex) = s.ex.clone() else { return };
         s.gave_up = true;
@@ -849,6 +949,9 @@ impl<'a> Engine<'a> {
             s.fixes_done = false;
             let item = |tokens: Vec<usize>, latin: String, expected: String, whole: bool| FixItem { judged: true, tokens, latin, expected, whole, typed: None, matched: false };
             match &s.grade {
+                // What is corrected is an English rendering, so there is nothing to redo
+                // after writing Latin: the corrected Latin is shown instead.
+                _ if s.mode == "write" => {}
                 Some(g) if g.score < 80 => {
                     for e in g.errors.iter().filter(|e| !e.latin.trim().is_empty() && !e.should_be.trim().is_empty()).take(2) {
                         let tokens = e.token_indices.iter().filter(|i| **i >= 0 && (**i as usize) < ex.words.len()).map(|i| *i as usize).collect();
@@ -888,7 +991,7 @@ impl<'a> Engine<'a> {
         let focus = self.store.focus();
         let Some(s) = st.session.as_mut() else { return };
         let good = s.scores.last().copied().unwrap_or(0.0) >= 0.7 && !s.retry && !s.gave_up;
-        if good && s.contrast.is_none() && rand::thread_rng().gen::<f64>() < self.probe_rate {
+        if good && s.contrast.is_none() && s.mode != "write" && rand::thread_rng().gen::<f64>() < self.probe_rate {
             if let Some(p) = s.ex.as_ref().and_then(|ex| build_probe(ex, &states, &focus)) {
                 s.probe = Some(Probe {
                     word: p.word,
@@ -906,7 +1009,10 @@ impl<'a> Engine<'a> {
     }
 
     fn finish_early(&self, st: &mut State) {
+        // A placement check left half-way has decided nothing, so there is nothing to sum up.
+        let placing = st.session.as_ref().map(|s| s.mode == "placement").unwrap_or(false);
         match st.session.as_ref().map(|s| s.done).unwrap_or(0) {
+            _ if placing => st.session = None,
             0 => st.session = None,
             _ => self.enter_summary(st),
         }
@@ -1093,12 +1199,21 @@ impl<'a> Engine<'a> {
             st.notice = Some(format!("{what} needs the tutor's model, which is not configured on this server."));
         };
         match action {
-            Action::Step => {
-                if let Some(step) = self.plan().into_iter().find(|s| !s.done) {
+            Action::Step { index } => {
+                let mut plan = self.plan();
+                // A step chosen by hand can be done again, whether or not it is ticked off.
+                let chosen = match index {
+                    Some(i) if i < plan.len() => Some(plan.swap_remove(i)),
+                    Some(_) => None,
+                    None => plan.into_iter().find(|s| !s.done),
+                };
+                if let Some(step) = chosen {
                     return self.run_step(st, step);
                 }
                 st.notice = Some("Today's plan is done. Anything else is extra.".into());
             }
+            Action::Placement => self.start_placement(st),
+            Action::Write => self.start_write(st),
             Action::Practise => self.start_adaptive(st),
             Action::Review => self.start_review(st),
             Action::Warmup => self.start_warmup(st),
@@ -1163,7 +1278,8 @@ impl<'a> Engine<'a> {
             Action::Gloss { word } | Action::Parse { word } => {
                 let parse = matches!(action, Action::Parse { .. });
                 let Some(s) = st.session.as_mut() else { return Ok(None) };
-                if s.phase != Phase::Answering {
+                // When writing Latin the words are the answer: there is nothing to look up.
+                if s.phase != Phase::Answering || s.mode == "write" {
                     return Ok(None);
                 }
                 let Some(w) = s.ex.as_ref().and_then(|e| e.words.get(word)).cloned() else { return Ok(None) };
@@ -1177,8 +1293,22 @@ impl<'a> Engine<'a> {
             }
             Action::Unsure { word } => {
                 let Some(s) = st.session.as_mut() else { return Ok(None) };
-                if s.phase == Phase::Answering && s.ex.as_ref().map(|e| word < e.words.len()).unwrap_or(false) && !s.unsure.remove(&word) {
+                if s.phase == Phase::Answering && s.mode != "write" && s.ex.as_ref().map(|e| word < e.words.len()).unwrap_or(false) && !s.unsure.remove(&word) {
                     s.unsure.insert(word);
+                }
+            }
+            Action::WordBank => {
+                if let Some(s) = st.session.as_mut().filter(|s| s.mode == "write" && s.phase == Phase::Answering) {
+                    s.bank = true;
+                }
+            }
+            Action::Seen { guide } => {
+                if GUIDES.contains(&guide.as_str()) {
+                    let mut seen = self.seen();
+                    if !seen.contains(&guide) {
+                        seen.push(guide);
+                        self.store.set_pref("seen", &seen.join(","))?;
+                    }
                 }
             }
             Action::Answer { text } => return Ok(self.submit(st, &text)),
@@ -1510,28 +1640,42 @@ impl<'a> Engine<'a> {
             "session": st.session.as_ref().map(|s| self.session_view(s)),
             "passage": st.passage.as_ref().map(|p| self.passage_view(p)),
             "notice": st.notice,
+            "notice_link": link_json(st.notice.as_deref()),
             "composing": st.composing,
             "ai": self.ai_on,
             "answer_mode": self.answer_mode,
+            // How much is waiting for review, for the count beside Practise.
+            "due": select::reviews_waiting(self.store),
+            "seen": self.seen(),
         })
+    }
+
+    /// The first-time explanations this learner has already read.
+    fn seen(&self) -> Vec<String> {
+        self.store.pref("seen").map(|v| v.split(',').filter(|g| !g.is_empty()).map(String::from).collect()).unwrap_or_default()
     }
 
     fn session_view(&self, s: &Session) -> Value {
         let open = matches!(s.phase, Phase::SelfGrade | Phase::Feedback | Phase::AskWaiting);
+        let write = s.mode == "write";
         let known = &s.new_words;
         let exercise = s.ex.as_ref().filter(|_| s.phase != Phase::Card && s.phase != Phase::Summary).map(|ex| {
             let words: Vec<Value> = ex
                 .words
                 .iter()
                 .enumerate()
+                // When writing Latin, the Latin is the answer: it stays back until it is earned.
+                .filter(|_| !write || open)
                 .map(|(i, w)| {
                     let g = open || s.glossed.contains(&i);
                     let p = open || s.parsed.contains(&i);
                     json!({
                         "form": w.form,
                         "glue": w.glue,
+                        "after": w.after,
                         "gloss": g.then(|| w.gloss.clone()),
                         "lemma": g.then(|| w.lemma.clone()),
+                        "long": g.then(|| w.long.clone()),
                         "parse": p.then(|| w.parse.clone()),
                         "glossed": s.glossed.contains(&i),
                         "unsure": s.unsure.contains(&i),
@@ -1539,13 +1683,29 @@ impl<'a> Engine<'a> {
                     })
                 })
                 .collect();
+            // The words the sentence needs, in dictionary form and in no telling order.
+            let bank = (write && s.bank && !open).then(|| {
+                let mut seen: Vec<&str> = Vec::new();
+                let mut list: Vec<Value> = Vec::new();
+                for w in &ex.words {
+                    if !seen.contains(&w.lemma.as_str()) {
+                        seen.push(&w.lemma);
+                        list.push(json!({"lemma": w.lemma, "long": w.long, "gloss": w.gloss}));
+                    }
+                }
+                list.sort_by_key(|v| v["lemma"].as_str().unwrap_or("").to_lowercase());
+                list
+            });
             json!({
                 "source": ex.source,
                 "id": ex.id,
                 "citation": ex.citation,
-                "context": ex.context,
+                "context": if write { None } else { ex.context.clone() },
                 "difficulty": ex.difficulty,
                 "words": words,
+                // The English to be put into Latin is the question, so it is shown from the start.
+                "prompt": write.then(|| ex.reference.clone()),
+                "bank": bank,
                 "reference": open.then(|| ex.reference.clone()),
                 "skills": open.then(|| ex.skills.iter().map(|k| skills::skill_name(k).to_string()).collect::<Vec<_>>()),
                 "new_words": s.new_words.len(),
@@ -1569,6 +1729,7 @@ impl<'a> Engine<'a> {
             let offer = learner::recommend(self.store).map(|r| json!({"title": r.title(), "reason": r.reason()}));
             let avg = if s.scores.is_empty() { 0.0 } else { s.scores.iter().sum::<f64>() / s.scores.len() as f64 };
             json!({
+                "placed": s.mode == "placement",
                 "average": avg, "scores": s.scores, "start_level": s.start_ability, "level": self.ability(),
                 "level_label": learner::level_label(self.ability()),
                 "cefr": learner::cefr(self.store),
@@ -1611,8 +1772,9 @@ impl<'a> Engine<'a> {
                     .map(|w| {
                         let (g, pr) = (p.glossed.contains(&pos), p.parsed.contains(&pos));
                         let v = json!({
-                            "pos": pos, "form": w.form, "glue": w.glue, "glossed": g,
-                            "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "parse": pr.then(|| w.parse.clone()),
+                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": g,
+                            "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "long": g.then(|| w.long.clone()),
+                            "parse": pr.then(|| w.parse.clone()),
                         });
                         pos += 1;
                         v
@@ -1649,17 +1811,11 @@ impl<'a> Engine<'a> {
         let plan = self.plan();
         let now = paths::now();
         let today = self.store.day_of(now);
-        let mut counts: HashMap<i64, i64> = HashMap::new();
-        for (ts, _, _, _) in self.store.attempts_since(now - 372 * DAY) {
-            *counts.entry(self.store.day_of(ts)).or_default() += 1;
-        }
-        let mut streak = 0;
-        let mut day = if counts.contains_key(&today) { today } else { today - 1 };
-        while counts.contains_key(&day) {
-            streak += 1;
-            day -= 1;
-        }
+        let (counts, streak, _) = self.activity();
         let cov = self.store.coverage();
+        self.snapshot(&cov);
+        // Someone who has done nothing yet is asked, once, whether they have Latin already.
+        let welcome = counts.is_empty() && self.store.pref("welcomed").is_none();
         let active = st
             .session
             .as_ref()
@@ -1683,7 +1839,81 @@ impl<'a> Engine<'a> {
             "coverage": {"known": cov.known, "total": cov.total, "of_text": cov.of_text, "shown": cov.evidenced, "shown_of_text": cov.evidenced_of_text},
             "active": active,
             "notice": st.notice,
+            "notice_link": link_json(st.notice.as_deref()),
             "ai": self.ai_on,
+            "welcome": welcome,
+            "placements": PLACEMENTS.iter().map(|p| json!({"title": p.0, "detail": p.1, "level": p.2})).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Work done on each of the learner's days in the past year, the run of days up to
+    /// today, and the longest run in that year.
+    fn activity(&self) -> (HashMap<i64, i64>, i64, i64) {
+        let now = paths::now();
+        let today = self.store.day_of(now);
+        let mut counts: HashMap<i64, i64> = HashMap::new();
+        for (ts, _, _, _) in self.store.attempts_since(now - 372 * DAY) {
+            *counts.entry(self.store.day_of(ts)).or_default() += 1;
+        }
+        let mut streak = 0;
+        let mut day = if counts.contains_key(&today) { today } else { today - 1 };
+        while counts.contains_key(&day) {
+            streak += 1;
+            day -= 1;
+        }
+        let mut days: Vec<i64> = counts.keys().copied().collect();
+        days.sort();
+        let (mut best, mut run, mut prev) = (0i64, 0i64, i64::MIN);
+        for d in days {
+            run = if d == prev + 1 { run + 1 } else { 1 };
+            best = best.max(run);
+            prev = d;
+        }
+        (counts, streak, best)
+    }
+
+    /// Note today's level and the number of words shown, once a day, so that Progress can
+    /// draw how they have moved. Only the last four hundred days are kept.
+    fn snapshot(&self, cov: &crate::store::Coverage) {
+        let today = self.store.day_of(paths::now());
+        let mut days = self.history();
+        let entry = (today, cov.evidenced as i64, (self.ability() * 10.0).round() / 10.0);
+        match days.last_mut() {
+            Some(last) if last.0 == today => {
+                if *last == entry {
+                    return;
+                }
+                *last = entry;
+            }
+            _ => days.push(entry),
+        }
+        let keep = days.len().saturating_sub(400);
+        let _ = self.store.set_pref("history", &serde_json::to_string(&days[keep..]).unwrap_or_default());
+    }
+
+    /// (day, words shown, level) for each day the learner opened the app.
+    fn history(&self) -> Vec<(i64, i64, f64)> {
+        self.store.pref("history").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    }
+
+    /// The grammar reference: every skill with its explanation and a worked example from
+    /// the text, and the pairs that are easily confused.
+    pub fn grammar(&self) -> Value {
+        let states = self.store.skill_states();
+        let counts = self.store.skill_counts(&self.store.scope());
+        json!({
+            "skills": SKILLS.iter().map(|s| {
+                let example = select::example_for(self.store, s.id).and_then(|id| self.store.load(Source::Vulgate, id).ok());
+                json!({
+                    "id": s.id, "name": s.name, "group": s.group, "tagged": s.tagged, "card": s.card,
+                    "count": counts.get(s.id).copied().unwrap_or(0),
+                    "status": learner::status_now(states.get(s.id)).label(),
+                    "example": example.map(|e| json!({"citation": e.citation, "translation": e.reference, "words": e.words.iter().map(|w| json!({
+                        "form": w.form, "glue": w.glue, "after": w.after, "gloss": w.gloss, "lemma": w.lemma, "long": w.long, "parse": w.parse, "glossed": false,
+                    })).collect::<Vec<_>>()})),
+                })
+            }).collect::<Vec<_>>(),
+            "contrasts": CONTRASTS.iter().map(|c| json!({"id": c.id, "name": c.name, "card": c.card, "a": skills::skill_name(c.a), "b": skills::skill_name(c.b)})).collect::<Vec<_>>(),
         })
     }
 
@@ -1819,9 +2049,63 @@ impl<'a> Engine<'a> {
         }
         let mut recent = self.store.recent_scores(30);
         recent.reverse();
+        self.snapshot(&cov);
+        let cefr = learner::cefr(self.store);
+        let (_, streak, best_streak) = self.activity();
+
+        // The last twelve weeks, oldest first: what was done in each.
+        let today = self.store.day_of(now);
+        let mut weeks = [(0i64, 0i64); 12];
+        for (ts, mode, _, _) in self.store.attempts_since(now - 84 * DAY) {
+            let back = ((today - self.store.day_of(ts)) / 7) as usize;
+            if back < 12 {
+                let w = &mut weeks[11 - back];
+                if mode == "reading" || mode == "rereading" { w.1 += 1 } else { w.0 += 1 }
+            }
+        }
+
+        // Reading: how far through each book, and through the whole.
+        let books = self.store.books().unwrap_or_default();
+        let marks = self.store.bookmarks();
+        let (mut chapters_read, mut finished) = (0i64, Vec::new());
+        for (book, mark) in &marks {
+            if let Some(b) = books.iter().find(|b| b.id == *book) {
+                chapters_read += self.store.chapters_read(*book, *mark);
+                if self.store.book_finished(*book) {
+                    finished.push(b.name.clone());
+                }
+            }
+        }
+        let chapters_total: i64 = books.iter().map(|b| b.chapters).sum();
+        let passages = self.store.passages_read();
+        let sentences = self.store.sentences_done();
+        let shown = cov.evidenced as i64;
+
+        // Milestones: each a number to reach, in the order they come within their kind.
+        let band = ["Pre-A1", "A1", "A2", "B1", "B2"].iter().position(|b| *b == cefr.band).unwrap_or(0) as i64;
+        let mut milestones: Vec<Value> = Vec::new();
+        let mut ladder = |kind: &str, have: i64, steps: &[(i64, &str)]| {
+            for (goal, title) in steps {
+                milestones.push(json!({"kind": kind, "title": title, "goal": goal, "have": have.min(*goal), "done": have >= *goal}));
+            }
+        };
+        ladder("passages", passages, &[(1, "Your first passage"), (10, "10 passages read"), (50, "50 passages read"), (150, "150 passages read"), (400, "400 passages read")]);
+        ladder("chapters", chapters_read, &[(1, "A whole chapter read"), (5, "5 chapters read"), (21, "21 chapters: the length of John"), (60, "60 chapters read"), (chapters_total.max(61), "The whole New Testament")]);
+        ladder("books", finished.len() as i64, &[(1, "A whole book finished"), (4, "Four books finished")]);
+        ladder("sentences", sentences, &[(25, "25 sentences translated"), (100, "100 sentences translated"), (500, "500 sentences translated"), (2000, "2,000 sentences translated")]);
+        ladder("words", shown, &[(25, "25 words shown"), (100, "100 words shown"), (300, "300 words shown"), (750, "750 words shown"), (1500, "1,500 words shown")]);
+        ladder("streak", best_streak, &[(3, "Three days running"), (7, "A week without a gap"), (30, "Thirty days running"), (100, "A hundred days running")]);
+        ladder("level", band, &[(2, "A2: elementary reader"), (3, "B1: intermediate reader"), (4, "B2: upper intermediate reader")]);
+
         json!({
+            "streak": streak, "best_streak": best_streak,
+            "weeks": weeks.iter().map(|w| json!({"sentences": w.0, "passages": w.1})).collect::<Vec<_>>(),
+            "history": self.history().iter().map(|h| json!({"day": h.0, "words": h.1, "level": h.2})).collect::<Vec<_>>(),
+            "today": today,
+            "reading": {"passages": passages, "chapters": chapters_read, "chapters_total": chapters_total, "finished": finished, "sentences": sentences},
+            "milestones": milestones,
             "level": ability, "level_label": learner::level_label(ability),
-            "cefr": learner::cefr(self.store),
+            "cefr": cefr,
             "attempts": self.store.counted_attempts(),
             "coverage": {"known": cov.known, "total": cov.total, "of_text": cov.of_text, "shown": cov.evidenced, "shown_of_text": cov.evidenced_of_text},
             "tracked_words": self.store.lemmas_tracked(),
@@ -1864,9 +2148,16 @@ impl<'a> Engine<'a> {
             "level": self.ability(), "level_label": learner::level_label(self.ability()), "ai": self.ai_on,
             "cefr": learner::cefr(self.store),
             "reading": self.reading(),
+            "reminder": self.reminder(),
             "focus": self.store.focus().iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>(),
             "avoid": self.store.avoid().iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>(),
         })
+    }
+
+    /// The daily reminder: whether it is on, and the hour (0 to 23, on the learner's clock).
+    fn reminder(&self) -> Value {
+        let r = crate::remind::Reminder::load(self.store);
+        json!({"on": r.on, "hour": r.hour, "email": r.email})
     }
 
     /// How the learner likes the Latin set (face, size, spacing, weight), or null if they
@@ -1874,10 +2165,11 @@ impl<'a> Engine<'a> {
     fn reading(&self) -> Value {
         let Some(raw) = self.store.pref("reading") else { return Value::Null };
         let parts: Vec<&str> = raw.split(',').collect();
-        if parts.len() != READING.len() || !parts.iter().zip(READING).all(|(p, (_, allowed))| allowed.contains(p)) {
+        // Choices saved before a setting existed are kept, with the default for the new one.
+        if parts.len() > READING.len() || parts.len() < 4 || !parts.iter().zip(READING).all(|(p, (_, allowed))| allowed.contains(p)) {
             return Value::Null;
         }
-        Value::Object(READING.iter().zip(parts).map(|((key, _), p)| (key.to_string(), json!(p))).collect())
+        Value::Object(READING.iter().enumerate().map(|(i, (key, allowed))| (key.to_string(), json!(parts.get(i).copied().unwrap_or(allowed[0])))).collect())
     }
 
     pub fn set_settings(&self, v: &Value) -> Result<()> {
@@ -1905,19 +2197,88 @@ impl<'a> Engine<'a> {
             // Placement: only the offered starting points are accepted.
             if PLACEMENTS.iter().any(|p| (p.2 - l).abs() < 1e-6) {
                 self.store.set_ability(l)?;
+                self.store.set_pref("welcomed", "1")?;
             }
+        }
+        if v["welcomed"].as_bool() == Some(true) {
+            self.store.set_pref("welcomed", "1")?;
+        }
+        if v["reminder"].is_object() {
+            let mut r = crate::remind::Reminder::load(self.store);
+            if let Some(on) = v["reminder"]["on"].as_bool() {
+                r.on = on;
+            }
+            if let Some(h) = v["reminder"]["hour"].as_u64() {
+                r.hour = h.min(23) as i64;
+            }
+            // Filled in by the server from the sign-in and the browser's clock, never by the page.
+            if let Some(e) = v["reminder"]["email"].as_str() {
+                r.email = e.to_string();
+            }
+            if let Some(tz) = v["reminder"]["tz"].as_i64() {
+                r.tz = tz;
+            }
+            r.save(self.store)?;
         }
         Ok(())
     }
 }
 
 /// The reading choices offered, each with its allowed values (the first is the default).
-const READING: [(&str, &[&str]); 4] = [
+const READING: [(&str, &[&str]); 7] = [
     ("font", &["garamond", "lora", "sans"]),
     ("size", &["m", "s", "l", "xl"]),
     ("spacing", &["normal", "tight", "loose"]),
     ("weight", &["regular", "medium"]),
+    ("punctuation", &["on", "off"]),
+    ("macrons", &["off", "on"]),
+    ("audio", &["off", "on"]),
 ];
+
+/// The difficulty the placement check starts at, and how far each of its sentences moves
+/// from the one before: large steps first, to cover the ground, then small ones.
+const PLACEMENT_START: f64 = 18.0;
+const PLACEMENT_STEPS: [f64; 6] = [14.0, 12.0, 10.0, 8.0, 6.0, 5.0];
+
+/// First-time explanations that can be marked as read.
+const GUIDES: [&str; 3] = ["reading", "sentence", "write"];
+
+/// True when two pieces of Latin are the same words in the same order, whatever their
+/// capitals, punctuation, long marks, or use of j and v.
+fn same_latin(a: &str, b: &str) -> bool {
+    let norm = |s: &str| -> Vec<String> {
+        crate::corpus::plain(s)
+            .to_lowercase()
+            .replace('j', "i")
+            .replace('v', "u")
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && a == b
+}
+
+/// Where a message points, when it tells the learner to go somewhere: (label, address).
+fn link_json(notice: Option<&str>) -> Value {
+    match notice.and_then(notice_link) {
+        Some((label, href)) => json!({"label": label, "href": href}),
+        None => Value::Null,
+    }
+}
+
+fn notice_link(text: &str) -> Option<(&'static str, &'static str)> {
+    if text.contains("in Settings") {
+        Some(("Open sources", "/settings#sources"))
+    } else if text.contains("Read page") {
+        Some(("Go to Read", "/read"))
+    } else if text.contains("Nothing is due") || text.contains("Today's plan is done") {
+        Some(("Read on", "/read"))
+    } else {
+        None
+    }
+}
 
 fn lemmas_at(ex: Option<&Exercise>, idx: &BTreeSet<usize>) -> Vec<String> {
     let Some(ex) = ex else { return Vec::new() };
@@ -1938,6 +2299,7 @@ fn reset_for_exercise(s: &mut Session, retry: bool) {
         s.parsed.clear();
         s.unsure.clear();
         s.note = None;
+        s.bank = false;
     }
     s.retry = retry;
     s.gave_up = false;

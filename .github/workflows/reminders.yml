@@ -1,0 +1,25 @@
+name: Reminders
+
+# Once an hour, ask the API to send the daily reminders that fall due in that hour. The API
+# sleeps when nobody is using it, so it cannot keep time itself; this call wakes it.
+#
+# Needs: the variable REMINDERS_ENABLED=true, the variable API_URL (where the API runs),
+# and the secret REMINDER_SECRET (the same value the API has). Until then it does nothing.
+
+on:
+  schedule:
+    - cron: "5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  send:
+    if: vars.REMINDERS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send the reminders due this hour
+        env:
+          API_URL: ${{ vars.API_URL }}
+          REMINDER_SECRET: ${{ secrets.REMINDER_SECRET }}
+        run: |
+          curl --fail --silent --show-error --max-time 120 --retry 2 \
+            -X POST -H "x-reminder-secret: $REMINDER_SECRET" "$API_URL/api/reminders/run"

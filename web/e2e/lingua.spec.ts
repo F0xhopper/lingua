@@ -45,7 +45,9 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   await fresh(page, { practice_goal: 5 });
   await page.goto("/");
 
-  // There is no placement: a new learner starts at the bottom of A1, with the plan ready.
+  // Nobody has to choose a level: a new learner starts at the bottom of A1, with the plan ready,
+  // and is asked once whether they have Latin already.
+  await expect(page.getByText("Have you read Latin before?")).toBeVisible();
   await expect(page.getByRole("list").getByText("Read 2 passages in John")).toBeVisible();
   await expect(page.getByRole("list").getByText("Translate 5 sentences")).toBeVisible();
   await expect(page.getByText("A1", { exact: true })).toBeVisible();
@@ -57,6 +59,10 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   const words = page.locator("p.latin .word");
   await expect(words.first()).toBeVisible();
   await expect(page.getByText("1 / 5")).toBeVisible();
+  // The first time, how a sentence works is explained; once read, it is not shown again.
+  await expect(page.getByRole("heading", { name: "How a sentence works" })).toBeVisible();
+  await page.getByRole("button", { name: "Got it" }).click();
+  await expect(page.getByRole("heading", { name: "How a sentence works" })).toHaveCount(0);
 
   // Nothing is given away until asked for.
   await expect(page.getByText("Douay-Rheims")).toHaveCount(0);
@@ -175,8 +181,11 @@ test("reading: look a word up, mark what was not followed, and translate only th
 
 test("drills: a card first, then which-is-it before translating; focus and word drills", async ({ page }) => {
   await fresh(page, placed);
+  // The old address still arrives: drilling is a section of Practise now.
   await page.goto("/drill");
-  await expect(page.getByRole("heading", { name: "Drill" })).toBeVisible();
+  await expect(page).toHaveURL(/\/practise/);
+  await expect(page.getByRole("heading", { name: "Practise", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Drill one thing" })).toBeVisible();
   await page.getByRole("button", { name: /Perfect or imperfect\?/ }).click();
   await expect(page.getByText("Before you begin")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Perfect or imperfect?" })).toBeVisible();
@@ -186,8 +195,10 @@ test("drills: a card first, then which-is-it before translating; focus and word 
   await expect(page.getByText(/Right: |Not this time: /)).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
 
-  await open(page, "Drill");
-  const dative = page.locator("div.row").filter({ has: page.getByRole("button", { name: "Focus on Dative" }) });
+  // Focus and avoid are preferences, kept apart from the things that start a session.
+  await open(page, "Practise");
+  await expect(page.getByRole("heading", { name: "What practice leans towards" })).toBeVisible();
+  const dative = page.locator("div").filter({ has: page.getByRole("button", { name: "Focus on Dative" }) }).last();
   await dative.getByRole("button", { name: "Focus on Dative" }).click();
   await expect(dative.getByRole("button", { name: "Focus on Dative" })).toHaveAttribute("aria-pressed", "true");
   await dative.getByRole("button", { name: "Avoid Dative" }).click();
@@ -211,7 +222,7 @@ test("drills: a card first, then which-is-it before translating; focus and word 
 
 test("the forms warm-up, progress and settings", async ({ page }) => {
   await fresh(page, placed);
-  await page.goto("/drill");
+  await page.goto("/practise");
   await page.getByRole("button", { name: /Forms warm-up/ }).click();
   for (let i = 0; i < 8; i++) {
     await expect(page.getByText("A quick check")).toBeVisible();
@@ -377,14 +388,14 @@ test("starting something else part-way through a session asks first", async ({ p
   await page.getByRole("button", { name: "Continue" }).click();
 
   // One sentence is done: going to Drill and starting the warm-up would end the session.
-  await open(page, "Drill");
+  await open(page, "Practise");
   await page.getByRole("button", { name: /Forms warm-up/ }).click();
   const dialog = page.getByRole("alertdialog");
   await expect(dialog.getByText("Leave what you are doing?")).toBeVisible();
   await expect(dialog.getByText(/Practice \(1 of 5 done\)/)).toBeVisible();
   await dialog.getByRole("button", { name: "Keep going" }).click();
   await expect(dialog).toBeHidden();
-  await expect(page).toHaveURL(/\/drill$/);
+  await expect(page).toHaveURL(/\/practise$/);
 
   // Saying yes starts the new thing.
   await page.getByRole("button", { name: /Forms warm-up/ }).click();
@@ -408,7 +419,7 @@ test("on a tablet in portrait the More menu opens", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Settings" }).last()).toBeVisible();
   await page.getByRole("link", { name: "Progress" }).last().click();
   await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible();
-  await expect(page.getByText("Words you have shown", { exact: true })).toBeVisible();
+  await expect(page.getByText("Words you have shown", { exact: true }).first()).toBeVisible();
 });
 
 test("a page that does not exist says so and offers a way back", async ({ page }) => {
@@ -473,7 +484,7 @@ test("reading preferences: the Latin changes at once, survives a reload, and fol
   await expect(page.getByRole("radiogroup", { name: "Line spacing" }).getByRole("radio", { name: "Open" })).toHaveAttribute("aria-checked", "true");
 
   // It is kept with the account.
-  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).reading).toEqual({ font: "sans", size: "xl", spacing: "loose", weight: "regular" });
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).reading).toEqual({ font: "sans", size: "xl", spacing: "loose", weight: "regular", punctuation: "on", macrons: "off", audio: "off" });
 
   // After a reload it is already in place, and the Latin of a sentence uses it.
   await page.reload();
@@ -607,4 +618,149 @@ test("pages show what they had at once on a second visit, and pointing at a link
   await expect(page.getByText("Today’s plan")).toBeVisible();
   await expect(page.locator(".skeleton")).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("a newcomer with some Latin takes the placement check, and it sets where they start", async ({ page }) => {
+  await fresh(page);
+  await page.goto("/");
+  await expect(page.getByText("Have you read Latin before?")).toBeVisible();
+  await page.getByRole("button", { name: /take the two-minute check/ }).click();
+  await expect(page).toHaveURL(/\/session$/);
+  await expect(page.getByText("Placement check").first()).toBeVisible();
+  await expect(page.getByText(/Six short sentences/)).toBeVisible();
+  for (let i = 0; i < 6; i++) {
+    await expect(page.getByText(`${i + 1} / 6`)).toBeVisible();
+    await page.getByRole("button", { name: "Show the translation" }).click();
+    await page.getByRole("button", { name: /Fully/ }).click();
+  }
+  await expect(page.getByRole("heading", { name: "Your starting point" })).toBeVisible();
+  await expect(page.getByText(/level \d+ of 100/)).toBeVisible();
+  const level = (await (await page.request.get("/api/settings")).json()).level;
+  expect(level).toBeGreaterThan(50);
+  await page.getByRole("link", { name: "Back to today" }).click();
+  // Having been placed, the question is not asked again, and nothing was recorded as work.
+  await expect(page.getByText("Today’s plan")).toBeVisible();
+  await expect(page.getByText("Have you read Latin before?")).toHaveCount(0);
+  await expect(page.getByText("0 sentences in the past year")).toBeVisible();
+
+  // Choosing a starting point by hand does the same.
+  await fresh(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: /Reading with help/ }).click();
+  await expect(page.getByText("Your starting point is set.")).toBeVisible();
+  await expect(page.getByText("Have you read Latin before?")).toHaveCount(0);
+  expect((await (await page.request.get("/api/settings")).json()).level).toBe(40);
+});
+
+test("practise is one place: each way is explained, review shows what is due, and any step of the plan can be started", async ({ page }) => {
+  await fresh(page, { ...placed, answer_mode: "quick" });
+  await page.goto("/");
+  await open(page, "Practise");
+  await expect(page.getByRole("heading", { name: "Practise", level: 1 })).toBeVisible();
+  // Nothing due: review says so and cannot be started, instead of failing when pressed.
+  const review = page.getByRole("button", { name: /^Review/ });
+  await expect(review).toBeDisabled();
+  await expect(review.getByText("Nothing due")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Translate/ })).toContainText("This is the one that moves your level.");
+  await expect(page.getByRole("button", { name: /^Write Latin/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sentences written for you" })).toBeVisible();
+
+  // On Today the rows of the plan are buttons: the third thing can be done first.
+  await open(page, "Today");
+  await page.getByRole("button", { name: "Start: Translate 5 sentences" }).click();
+  await expect(page).toHaveURL(/\/session$/);
+  await expect(page.getByText("1 / 5")).toBeVisible();
+  // Miss it, so that something is due.
+  await page.getByRole("button", { name: "Show the translation" }).click();
+  await page.locator("p.latin .word").nth(1).click();
+  await page.getByRole("button", { name: /Lost/ }).click();
+  await page.getByRole("button", { name: "End", exact: true }).click();
+  await page.getByRole("link", { name: "Back to today" }).click();
+  await expect(page.getByRole("button", { name: "Nothing is due for review" })).toBeDisabled();
+
+  // A message that says where to go has a button that goes there.
+  await page.request.post("/api/scope", { data: { items: [{ book_id: 25, from: 1, to: 1 }] } });
+  await open(page, "Practise");
+  const sparse = page.locator(".row").filter({ has: page.getByRole("button", { name: "Drill Ablative absolute" }) });
+  if (await sparse.getByRole("button", { name: "Drill Ablative absolute" }).isEnabled()) {
+    await sparse.getByRole("button", { name: "Drill Ablative absolute" }).click();
+  }
+  await page.request.post("/api/scope", { data: { items: [] } });
+});
+
+test("writing Latin: the Latin is held back, the words can be asked for, and it is compared afterwards", async ({ page }) => {
+  await fresh(page, placed);
+  await page.goto("/practise");
+  await page.getByRole("button", { name: /^Write Latin/ }).click();
+  await expect(page).toHaveURL(/\/session$/);
+  await expect(page.getByText("Write Latin").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Writing Latin" })).toBeVisible();
+  await page.getByRole("button", { name: "Got it" }).click();
+  // Only the English is on the page.
+  await expect(page.locator("p.latin")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show the words" }).click();
+  await expect(page.getByLabel("Words to use").locator("li").first()).toBeVisible();
+  await page.getByLabel("Your Latin").fill("nescio quid dicam");
+  await page.getByLabel("Your Latin").press("Enter");
+  // Now the Vulgate's own words are shown to compare with.
+  await expect(page.getByText("The Vulgate has")).toBeVisible();
+  await expect(page.locator("p.latin .word").first()).toBeVisible();
+  await expect(page.getByText("How close was your Latin?")).toBeVisible();
+  await page.getByRole("button", { name: /Partly/ }).click();
+  await expect(page.getByText("You said: partly")).toBeVisible();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("button", { name: "End", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Session complete" })).toBeVisible();
+});
+
+test("grammar: tables of forms, long marks on request, and each construction with an example to drill", async ({ page }) => {
+  await fresh(page, placed);
+  await page.goto("/");
+  await open(page, "Grammar");
+  await expect(page.getByRole("heading", { name: "Grammar", level: 1 })).toBeVisible();
+  const first = page.locator(".card", { hasText: "First declension" });
+  await expect(first.getByRole("cell", { name: "terrarum" })).toBeVisible();
+  await page.getByLabel("Mark long vowels").check();
+  await expect(first.getByRole("cell", { name: "terrārum" })).toBeVisible();
+  // Another verb is one press away.
+  await page.getByRole("radio", { name: "mittō" }).click();
+  await expect(page.getByRole("cell", { name: "mīsērunt" })).toBeVisible();
+  // A construction has its explanation and an example whose words open, and can be drilled from here.
+  const abl = page.locator("article", { hasText: "Ablative absolute" }).first();
+  await expect(abl.locator("p.latin-sm")).toBeVisible();
+  await abl.locator(".word").first().click();
+  await expect(abl.locator(".inset").getByText("—")).toBeVisible();
+  await abl.getByRole("button", { name: "Drill Ablative absolute" }).click();
+  await expect(page.getByText("Before you begin")).toBeVisible();
+  await page.getByRole("button", { name: "End", exact: true }).click();
+  // Practise links each skill to its place here.
+  await page.goto("/practise");
+  await page.getByRole("link", { name: "Explain Ablative absolute" }).click();
+  await expect(page).toHaveURL(/\/grammar#syn\.abl_absolute$/);
+  await expect(page.locator("article", { hasText: "Ablative absolute" }).first()).toBeInViewport();
+});
+
+test("punctuation, reminders and milestones", async ({ page }) => {
+  await fresh(page, placed);
+  await practise(page);
+  const latin = page.locator("p.latin");
+  await expect(latin).toBeVisible();
+  // A sentence starts with a capital and ends with a mark, unless the bare text is asked for.
+  await expect(latin).toHaveText(/^[A-Z].*[.?:]\s*$/);
+  await page.goto("/settings");
+  await page.getByRole("radiogroup", { name: "Punctuation and capitals" }).getByRole("radio", { name: "Off" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  // With no mail service on this server, the email reminder says so; the calendar file still works.
+  await expect(page.getByText("This server has no mail service set up")).toBeVisible();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Add to calendar" }).click();
+  expect((await download).suggestedFilename()).toBe("lingua-daily.ics");
+  await page.goto("/session");
+  await expect(latin).toHaveText(/^[a-z].*[a-z]\s*$/);
+  await page.getByRole("button", { name: "End", exact: true }).click();
+
+  await open(page, "Progress");
+  await expect(page.getByText("Next milestones")).toBeVisible();
+  await expect(page.getByText("Your first passage")).toBeVisible();
+  await expect(page.getByText("Passages read").first()).toBeVisible();
 });

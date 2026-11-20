@@ -363,6 +363,107 @@ fn load_glosses(dir: &Path) -> Result<HashMap<String, String>> {
     Ok(out)
 }
 
+/// What kind of word a dictionary entry is, as far as telling homonyms apart needs:
+/// "labor" the noun (work) from "labor" the verb (to slip), whose vowels differ.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Verb,
+    Noun,
+    Adjective,
+    Other,
+}
+
+/// The kind of a word-list entry, from its short description ("i, m.", "as, are", "a, um").
+fn entry_kind(description: &str) -> Kind {
+    let d = description.trim();
+    let has = |needles: &[&str]| d.split([' ', ',']).any(|w| needles.contains(&w));
+    if has(&["m.", "f.", "n.", "npr.", "pl."]) {
+        Kind::Noun
+    } else if has(&["are", "ere", "ire", "ari", "eri", "iri", "i", "esse", "isse", "-"]) && !d.starts_with("a,") {
+        Kind::Verb
+    } else if d.starts_with("a, um") || d.starts_with("is, e") || d.contains("adj") || d.starts_with("ra, rum") || d.starts_with("era, erum") {
+        Kind::Adjective
+    } else {
+        Kind::Other
+    }
+}
+
+/// The kind of a treebank word, from its part of speech.
+fn pos_kind(pos: &str) -> Kind {
+    match pos {
+        "V-" => Kind::Verb,
+        "Nb" | "Ne" => Kind::Noun,
+        "A-" => Kind::Adjective,
+        _ => Kind::Other,
+    }
+}
+
+/// Dictionary forms with their long vowels marked, from the same word list as the glosses:
+/// "dico" becomes "dīco". Short marks are dropped, since a vowel left bare reads as short.
+/// Every entry is kept, with its kind and frequency, so that homonyms can be told apart.
+fn load_macrons(dir: &Path) -> Result<HashMap<String, Vec<(Kind, i64, String)>>> {
+    let mut all: HashMap<String, Vec<(Kind, i64, String)>> = HashMap::new();
+    for line in std::fs::read_to_string(dir.join("lemmes.la"))?.lines() {
+        if line.starts_with('!') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('|').collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let marked = fields[0].split('=').next().unwrap_or(fields[0]).trim_end_matches(|c: char| c.is_ascii_digit());
+        let f: i64 = fields.last().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        // The treebank writes i for j throughout.
+        let long = with_macrons(marked).replace('j', "i").replace('J', "I");
+        let base = plain(&long).to_lowercase();
+        if !base.is_empty() {
+            all.entry(base).or_default().push((entry_kind(fields[4]), f, long));
+        }
+    }
+    Ok(all)
+}
+
+/// Drop the marks for short vowels and keep those for long ones.
+fn with_macrons(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ă' => 'a', 'ĕ' => 'e', 'ĭ' => 'i', 'ŏ' => 'o', 'ŭ' => 'u',
+            'Ă' => 'A', 'Ĕ' => 'E', 'Ĭ' => 'I', 'Ŏ' => 'O', 'Ŭ' => 'U',
+            c => c,
+        })
+        .filter(|c| *c != '\u{306}')
+        .collect()
+}
+
+/// The same word with no marks at all.
+pub fn plain(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ā' => 'a', 'ē' => 'e', 'ī' => 'i', 'ō' => 'o', 'ū' => 'u', 'ȳ' => 'y',
+            'Ā' => 'A', 'Ē' => 'E', 'Ī' => 'I', 'Ō' => 'O', 'Ū' => 'U', 'Ȳ' => 'Y',
+            c => c,
+        })
+        .filter(|c| *c != '\u{304}')
+        .collect()
+}
+
+/// The dictionary form of a treebank lemma with its long vowels marked, or "" when the
+/// word list does not have it or it has none to mark. Among homonyms the one of the same
+/// kind of word is taken, then the commonest. The lemma's own capital is kept.
+fn macron_for(macrons: &HashMap<String, Vec<(Kind, i64, String)>>, lemma: &str, pos: &str) -> String {
+    let key = lemma.to_lowercase().replace('j', "i").replace(['(', ')'], "");
+    let kind = pos_kind(pos);
+    let Some((_, _, long)) = macrons.get(&key).and_then(|list| list.iter().max_by_key(|(k, f, _)| (*k == kind, *f))) else { return String::new() };
+    if plain(long) == *long {
+        return String::new();
+    }
+    if lemma.chars().next().map(char::is_uppercase).unwrap_or(false) {
+        let mut c = long.chars();
+        return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    }
+    long.to_lowercase()
+}
+
 /// Keep the first two senses of a dictionary gloss.
 fn shorten(gloss: &str) -> String {
     let senses: Vec<&str> = gloss.split(';').map(str::trim).filter(|s| !s.is_empty() && !s.starts_with('[')).collect();
@@ -425,6 +526,7 @@ pub fn build(force: bool) -> Result<()> {
     eprintln!("Parsing treebank");
     let parsed = parse_treebank(&raw.join("latin-nt.xml"))?;
     let glosses = load_glosses(&raw)?;
+    let macrons = load_macrons(&raw)?;
     let douay = load_douay(&raw.join("DRC.json"))?;
     let book_idx: HashMap<&str, usize> = BOOKS.iter().enumerate().map(|(i, b)| (b.0, i)).collect();
 
@@ -533,7 +635,7 @@ pub fn build(force: bool) -> Result<()> {
             citation TEXT, text TEXT, reference TEXT, n_tokens INTEGER, difficulty REAL);
          CREATE TABLE tokens(sentence_id INTEGER, idx INTEGER, form TEXT, lemma TEXT, pos TEXT, morph TEXT, head_idx INTEGER,
             relation TEXT, after TEXT, PRIMARY KEY(sentence_id, idx)) WITHOUT ROWID;
-         CREATE TABLE lemmas(lemma TEXT PRIMARY KEY, pos TEXT, freq INTEGER, rank INTEGER, gloss TEXT);
+         CREATE TABLE lemmas(lemma TEXT PRIMARY KEY, pos TEXT, freq INTEGER, rank INTEGER, gloss TEXT, long TEXT);
          CREATE TABLE sentence_skills(sentence_id INTEGER, skill TEXT, PRIMARY KEY(sentence_id, skill)) WITHOUT ROWID;",
     )?;
     let tx = db.transaction()?;
@@ -586,20 +688,25 @@ pub fn build(force: bool) -> Result<()> {
             let (ch, n) = per_book.get(&i).copied().unwrap_or((0, 0));
             tx.execute("INSERT INTO books VALUES(?1,?2,?3,?4,?5)", params![i as i64 + 1, b.0, b.1, ch, n])?;
         }
-        let mut ins_l = tx.prepare("INSERT INTO lemmas VALUES(?1,?2,?3,?4,?5)")?;
-        let mut unglossed = 0;
+        let mut ins_l = tx.prepare("INSERT INTO lemmas VALUES(?1,?2,?3,?4,?5,?6)")?;
+        let (mut unglossed, mut marked) = (0, 0);
         for (lemma, (f, pos)) in &freq {
             let g = gloss_for(&glosses, lemma, pos);
             if g.is_empty() {
                 unglossed += 1;
             }
-            ins_l.execute(params![lemma, pos, f, rank[lemma], g])?;
+            let long = macron_for(&macrons, lemma, pos);
+            if !long.is_empty() {
+                marked += 1;
+            }
+            ins_l.execute(params![lemma, pos, f, rank[lemma], g, long])?;
         }
         eprintln!(
-            "  {} sentences, {} lemmas ({} without a gloss), {} sentences without an English reference",
+            "  {} sentences, {} lemmas ({} without a gloss, {} with long vowels marked), {} sentences without an English reference",
             sents.len(),
             freq.len(),
             unglossed,
+            marked,
             missing_ref
         );
     }

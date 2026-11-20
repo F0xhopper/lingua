@@ -4,9 +4,15 @@ export interface ReadingPrefs {
   size: "s" | "m" | "l" | "xl";
   spacing: "tight" | "normal" | "loose";
   weight: "regular" | "medium";
+  /** Commas, stops and a capital at the head of each sentence, as a modern edition prints them. */
+  punctuation: "on" | "off";
+  /** Long vowels marked on dictionary forms. */
+  macrons: "on" | "off";
+  /** A button to hear a sentence read aloud. */
+  audio: "on" | "off";
 }
 
-export const READING_DEFAULT: ReadingPrefs = { font: "garamond", size: "m", spacing: "normal", weight: "regular" };
+export const READING_DEFAULT: ReadingPrefs = { font: "garamond", size: "m", spacing: "normal", weight: "regular", punctuation: "on", macrons: "off", audio: "off" };
 export const READING_KEY = "lingua-reading";
 export const READING_EVENT = "lingua:reading";
 
@@ -35,12 +41,22 @@ export const WEIGHTS: Record<ReadingPrefs["weight"], { label: string; weight: nu
   medium: { label: "Medium", weight: 500 },
 };
 
+export const SWITCH: Record<"on" | "off", { label: string }> = { on: { label: "On" }, off: { label: "Off" } };
+
 /** Whatever was stored, made into valid preferences: an unknown choice becomes the default. */
 export function parseReading(raw: unknown): ReadingPrefs {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const pick = <K extends keyof ReadingPrefs>(key: K, table: Record<string, unknown>): ReadingPrefs[K] =>
     (typeof r[key] === "string" && Object.hasOwn(table, r[key]) ? r[key] : READING_DEFAULT[key]) as ReadingPrefs[K];
-  return { font: pick("font", FONTS), size: pick("size", SIZES), spacing: pick("spacing", SPACINGS), weight: pick("weight", WEIGHTS) };
+  return {
+    font: pick("font", FONTS),
+    size: pick("size", SIZES),
+    spacing: pick("spacing", SPACINGS),
+    weight: pick("weight", WEIGHTS),
+    punctuation: pick("punctuation", SWITCH),
+    macrons: pick("macrons", SWITCH),
+    audio: pick("audio", SWITCH),
+  };
 }
 
 /** The CSS variables that set the Latin for these preferences. */

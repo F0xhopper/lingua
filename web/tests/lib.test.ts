@@ -104,14 +104,17 @@ describe("reading preferences", () => {
   it("falls back to the default for anything that was never offered", () => {
     expect(parseReading(null)).toEqual(READING_DEFAULT);
     expect(parseReading("large")).toEqual(READING_DEFAULT);
-    expect(parseReading({ font: "comic", size: "xl", spacing: 3, weight: "medium" })).toEqual({ font: "garamond", size: "xl", spacing: "normal", weight: "medium" });
+    expect(parseReading({ font: "comic", size: "xl", spacing: 3, weight: "medium" })).toEqual({ ...READING_DEFAULT, size: "xl", weight: "medium" });
+    // What was saved before a choice existed gets the default for it: punctuation on, long marks and audio off.
+    expect(parseReading({ font: "lora", size: "s", spacing: "tight", weight: "regular" })).toEqual({ font: "lora", size: "s", spacing: "tight", weight: "regular", punctuation: "on", macrons: "off", audio: "off" });
+    expect(parseReading({ punctuation: "off", macrons: "on", audio: "loud" })).toMatchObject({ punctuation: "off", macrons: "on", audio: "off" });
     // A name that exists on every object is not a choice.
     expect(parseReading({ font: "toString", size: "constructor" })).toEqual(READING_DEFAULT);
   });
 
   it("sets the Latin through four variables, evening out the faces", () => {
     expect(readingVars(READING_DEFAULT)).toMatchObject({ "--reading-scale": "1", "--reading-leading": "1.5", "--reading-weight": "400" });
-    const sans = readingVars({ font: "sans", size: "xl", spacing: "loose", weight: "medium" });
+    const sans = readingVars({ ...READING_DEFAULT, font: "sans", size: "xl", spacing: "loose", weight: "medium" });
     expect(sans["--reading-font"]).toContain("--font-manrope");
     expect(sans["--reading-scale"]).toBe("1.135");
     expect(sans["--reading-leading"]).toBe("1.78");

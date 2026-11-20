@@ -158,7 +158,8 @@ pub fn level_label(a: f64) -> &'static str {
 // ---------- a CEFR-style reading level ----------
 
 /// Where every learner begins: the bottom of A1, with the shortest and commonest sentences.
-/// There is no placement test; the level climbs quickly at first for anyone who knows more.
+/// Nobody has to be placed; the level climbs quickly at first for anyone who knows more,
+/// and a starting point or a short placement check is offered to those who want one.
 pub const START_LEVEL: f64 = 8.0;
 
 /// (band, name, the level at which it starts).

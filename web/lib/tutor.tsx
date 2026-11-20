@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
-import type { Action, TutorView } from "@/lib/types";
+import type { Action, NoticeLink, TutorView } from "@/lib/types";
 
 interface Tutor {
   /** The session or passage in progress, as the server last reported it. */
@@ -11,10 +11,12 @@ interface Tutor {
   busy: Action["type"] | null;
   /** A message for the learner: an error, or a note from the tutor. */
   notice: string | null;
+  /** Where the message points, when it tells the learner to go somewhere. */
+  noticeLink: NoticeLink | null;
   dismiss: () => void;
   act: (action: Action) => Promise<TutorView | null>;
   refresh: (quiet?: boolean) => Promise<TutorView | null>;
-  say: (message: string) => void;
+  say: (message: string, link?: NoticeLink | null) => void;
   /** Run something that calls the API, showing its error as a message instead of failing silently. */
   safely: (work: () => Promise<void>) => Promise<void>;
   /** True when the first load failed, so there is nothing to show. */
@@ -22,7 +24,7 @@ interface Tutor {
 }
 
 /** Actions that start something new, replacing whatever is in progress. */
-const STARTERS = new Set<Action["type"]>(["step", "practise", "review", "warmup", "recommended", "drill", "contrast", "word", "read", "read_sentences", "reread", "compose"]);
+const STARTERS = new Set<Action["type"]>(["step", "practise", "review", "warmup", "recommended", "drill", "contrast", "word", "read", "read_sentences", "reread", "compose", "placement", "write"]);
 
 /** What would be lost by starting something else, if anything. */
 function inProgress(v: TutorView | null): string | null {
@@ -36,7 +38,9 @@ const Ctx = createContext<Tutor | null>(null);
 export function TutorProvider({ children }: { children: ReactNode }) {
   const [view, setView] = useState<TutorView | null>(null);
   const [busy, setBusy] = useState<Action["type"] | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ text: string; link: NoticeLink | null } | null>(null);
+  const notice = message?.text ?? null;
+  const setNotice = useCallback((text: string | null, link: NoticeLink | null = null) => setMessage(text ? { text, link } : null), []);
   const [failed, setFailed] = useState(false);
   const [leaving, setLeaving] = useState<{ what: string; answer: (go: boolean) => void } | null>(null);
   const inFlight = useRef(0);
@@ -47,9 +51,9 @@ export function TutorProvider({ children }: { children: ReactNode }) {
 
   const take = useCallback((v: TutorView) => {
     setView(v);
-    if (v.notice) setNotice(v.notice);
+    if (v.notice) setNotice(v.notice, v.notice_link);
     return v;
-  }, []);
+  }, [setNotice]);
 
   const refresh = useCallback(
     async (quiet = false) => {
@@ -66,7 +70,7 @@ export function TutorProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [take],
+    [take, setNotice],
   );
 
   const safely = useCallback(async (work: () => Promise<void>) => {
@@ -75,7 +79,7 @@ export function TutorProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       setNotice(e instanceof ApiError ? e.message : "Something went wrong.");
     }
-  }, []);
+  }, [setNotice]);
 
   const act = useCallback(
     async (action: Action) => {
@@ -107,7 +111,7 @@ export function TutorProvider({ children }: { children: ReactNode }) {
         if (inFlight.current === 0) setBusy(null);
       }
     },
-    [take],
+    [take, setNotice],
   );
 
   useEffect(() => {
@@ -130,10 +134,11 @@ export function TutorProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(id);
   }, [waiting, refresh]);
 
-  const dismiss = useCallback(() => setNotice(null), []);
+  const dismiss = useCallback(() => setNotice(null), [setNotice]);
+  const say = useCallback((text: string, link?: NoticeLink | null) => setNotice(text, link ?? null), [setNotice]);
   const value = useMemo<Tutor>(
-    () => ({ view, busy, notice, dismiss, act, refresh, say: setNotice, safely, failed }),
-    [view, busy, notice, dismiss, act, refresh, safely, failed],
+    () => ({ view, busy, notice, noticeLink: message?.link ?? null, dismiss, act, refresh, say, safely, failed }),
+    [view, busy, notice, message, dismiss, act, refresh, say, safely, failed],
   );
   return (
     <Ctx.Provider value={value}>

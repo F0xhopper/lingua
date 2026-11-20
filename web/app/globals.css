@@ -471,6 +471,21 @@ body {
   font-weight: 500;
   animation: rise 0.26s var(--ease) both;
 }
+/* What a message offers to do about itself. */
+.toast-action {
+  flex: none;
+  margin: -3px 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-weight: 700;
+  white-space: nowrap;
+  opacity: 0.92;
+}
+.toast-action:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
 @media (max-width: 860px) {
   .toast {
     left: 16px;
@@ -728,6 +743,62 @@ body {
 .nav-item[data-active="true"] .tile {
   background: var(--tone, var(--invert));
   color: var(--tone-ink, var(--on-invert));
+}
+
+/* A step of today's plan: the whole row starts it, and says so when pointed at. */
+.plan-step {
+  transition: background 0.18s var(--ease);
+}
+.plan-step:enabled:hover,
+.plan-step:focus-visible {
+  background: var(--mark);
+}
+.plan-step .plan-go {
+  opacity: 0;
+  transition: opacity 0.18s var(--ease);
+}
+.plan-step:enabled:hover .plan-go,
+.plan-step:focus-visible .plan-go {
+  opacity: 1;
+}
+@media (hover: none) {
+  .plan-step .plan-go {
+    opacity: 1;
+  }
+}
+
+/* A count beside a navigation entry: how much is waiting there. */
+.badge {
+  flex: none;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--clay);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.badge-dot {
+  position: absolute;
+  top: -6px;
+  left: 12px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 16px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .tab-item {
@@ -1052,4 +1123,77 @@ a.row:hover {
   background: var(--vellum-line);
   vertical-align: -2px;
   animation: pulse 1s ease-in-out infinite;
+}
+
+/* A first-time explanation: a short list, each point on its own line. */
+.guide ul {
+  display: grid;
+  gap: 6px;
+}
+.guide li {
+  padding-left: 14px;
+  position: relative;
+}
+.guide li::before {
+  content: "–";
+  position: absolute;
+  left: 0;
+  color: var(--faint);
+}
+.guide b {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* ---------- grammar reference ---------- */
+
+.section {
+  margin: 36px 0 4px;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  scroll-margin-top: 16px;
+}
+.section-note {
+  max-width: 64ch;
+  margin-bottom: 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.page .row[id] {
+  scroll-margin-top: 16px;
+}
+
+/* A table of forms: the case or person in small letters, the Latin in the reading face. */
+.forms {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.forms th {
+  padding: 5px 12px 5px 0;
+  text-align: left;
+  font-weight: 500;
+  color: var(--faint);
+  white-space: nowrap;
+  font-size: 12px;
+}
+.forms thead th {
+  padding-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: normal;
+}
+.forms td {
+  padding: 5px 12px 5px 0;
+  font-family: var(--reading-font, var(--font-serif));
+  font-size: 16.5px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.forms tbody tr {
+  border-top: 1px solid var(--line);
 }

@@ -125,6 +125,24 @@ good_translation: a clear, fairly literal modern English translation of exactly 
 
 from_memory_suspected: true only when the learner's wording follows a familiar English Bible version in a place where the Latin says something different, or includes material from the verse that is not in this sentence, which suggests recall of the English rather than reading of the Latin.";
 
+const WRITER_SYSTEM: &str = "You are grading a learner's Latin, inside a tutor for a self-taught adult who is learning ecclesiastical Latin. They were shown one English sentence and asked to put it into Latin. You are given the English, the Latin of the Vulgate for the same sentence with a word-by-word analysis, the grammar skills that sentence exercises, and the learner's Latin.
+
+What counts as correct. Any grammatical Latin that says what the English says is correct. The Vulgate is one right answer, not the only one: a different word order, a synonym, a classical construction where the Vulgate has a later one (an accusative and infinitive for quia with a finite verb), or the reverse, are all correct. Ignore capitals, punctuation, macrons, and i/j and u/v spelling. A typo that leaves the form unmistakable is not an error.
+
+What counts as an error. A wrong case, number or gender for the job the word does; a verb in the wrong person, number, tense, mood or voice; an adjective or participle that does not agree; a preposition with the wrong case; a word that does not mean what is needed; a word left out or added that changes the sense; a form that does not exist.
+
+Scoring, 0 to 100. 95-100: correct Latin for the whole sentence. 80-94: one small slip in an ending that leaves the sense clear. 60-79: the sentence stands but one element is wrong. 35-59: more than one real error, or the main verb or its subject is wrong. 0-34: mostly not Latin, or mostly missing. An empty or unrelated answer scores 0.
+
+Skill results. For each listed skill, say whether the learner's Latin shows they can produce it: 'correct', 'partial', 'wrong', or 'not_evidenced' when their sentence avoided it or left that part out.
+
+Errors. List each distinct error once. In learner_wrote put the learner's own Latin words that are wrong; in should_be the corrected Latin for those words, keeping their choice of vocabulary where it was sound; in latin the matching words of the Vulgate sentence, and in token_indices the indices of those words in the analysis (empty when nothing matches). The explanation is one sentence that names the form needed and why (for example: 'the object of videt must be accusative, so discipulum, not discipulus').
+
+Feedback. Two or three sentences addressed to the learner as 'you': what was right in substance, then the most important thing to fix. Plain and specific; no praise for its own sake, no exclamation marks. If the Latin is correct, one sentence is enough, and say so if their wording differs from the Vulgate's but is equally good.
+
+good_translation: the learner's own sentence in correct Latin, changed as little as possible. If it was already correct, repeat it unchanged.
+
+missed_lemmas: leave empty. from_memory_suspected: false.";
+
 const COMPOSER_SYSTEM: &str = "You compose short Latin practice sentences for an adult learning to read ecclesiastical Latin with a tutor. The learner translates each sentence into English and is graded on it, so every sentence must be correct, natural Latin with one clear meaning.
 
 Style. Write in the plain register of the Vulgate and the liturgy: simple clauses, familiar connectives (et, autem, enim, sed), verb often late but not rigidly so. These are original practice sentences, not Scripture: do not quote or closely paraphrase biblical verses, and do not put invented words into the mouth of Christ or present them as Scripture. Everyday, historical, monastic, natural-world or narrative subjects are all fine; follow the learner's requested topic when one is given, and when it is not, choose varied subjects yourself.
@@ -372,10 +390,24 @@ impl Ai {
         Err(last)
     }
 
-    pub fn grade(&self, ex: &Exercise, answer: &str, hints: &[String]) -> Result<Grade> {
+    /// Grade Latin the learner wrote for an English sentence, against the Vulgate's own.
+    pub fn grade_latin(&self, ex: &Exercise, answer: &str) -> Result<Grade> {
+        let mut user = format!("<english>{}</english>\n", ex.reference);
+        user.push_str(&describe_exercise(ex));
+        user.push_str("<skills>\n");
+        for id in &ex.skills {
+            user.push_str(&format!("{id}: {}\n", skills::skill_name(id)));
+        }
+        user.push_str("</skills>\n");
+        user.push_str(&format!("<learner_latin>{answer}</learner_latin>"));
+        self.graded(WRITER_SYSTEM, &user, ex)
+    }
+
+    /// The shape every grade comes back in.
+    fn grade_schema(ex: &Exercise) -> Value {
         let ids: Vec<&str> = ex.skills.iter().map(String::as_str).collect();
         let skill_item = if ids.is_empty() { json!({"type": "string"}) } else { json!({"type": "string", "enum": ids}) };
-        let schema = json!({
+        json!({
             "type": "object",
             "additionalProperties": false,
             "required": ["score", "verdict", "skill_results", "errors", "missed_lemmas", "feedback", "good_translation", "from_memory_suspected"],
@@ -405,7 +437,10 @@ impl Ai {
                 "verdict": {"type": "string", "enum": ["correct", "minor_errors", "major_errors", "wrong"]},
                 "score": {"type": "integer", "description": "0 to 100"}
             }
-        });
+        })
+    }
+
+    pub fn grade(&self, ex: &Exercise, answer: &str, hints: &[String]) -> Result<Grade> {
         let mut user = describe_exercise(ex);
         user.push_str("<skills>\n");
         for id in &ex.skills {
@@ -419,11 +454,16 @@ impl Ai {
             user.push_str("<note>This is a composed practice sentence, and the reference translation is the composer's own.</note>\n");
         }
         user.push_str(&format!("<learner_translation>{answer}</learner_translation>"));
+        self.graded(GRADER_SYSTEM, &user, ex)
+    }
+
+    fn graded(&self, system: &str, user: &str, ex: &Exercise) -> Result<Grade> {
+        let schema = Self::grade_schema(ex);
         // Now and then a reply comes back as a well-formed but empty grade (score 0, no feedback,
         // no skill results). Recording that would wrongly mark the learner down, so it is
         // rejected and asked for once more.
         for _ in 0..2 {
-            let text = self.call(GRADER_SYSTEM, &user, Some(schema.clone()), &self.effort, 16000)?;
+            let text = self.call(system, user, Some(schema.clone()), &self.effort, 16000)?;
             let mut g: Grade = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the grade: {e}"))?;
             g.score = g.score.clamp(0, 100);
             let hollow = g.feedback.trim().is_empty() || (g.skill_results.is_empty() && !ex.skills.is_empty());

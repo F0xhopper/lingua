@@ -7,6 +7,8 @@ mod corpus;
 mod eval;
 mod learner;
 mod paths;
+mod punct;
+mod remind;
 mod select;
 mod server;
 mod skills;

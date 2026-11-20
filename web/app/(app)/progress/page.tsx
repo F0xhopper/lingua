@@ -2,11 +2,15 @@
 
 import { useRouter } from "next/navigation";
 
+import { Check } from "lucide-react";
+import { Trend, WeekBars } from "@/components/charts";
 import { StatusMark } from "@/components/ornaments";
 import { Card, CountUp, ErrorNote, Meter, PageHeader, Skeleton, Stat } from "@/components/ui";
 import { percent, plural } from "@/lib/format";
 import { useResource, useTutor } from "@/lib/tutor";
-import type { ProgressView, Status } from "@/lib/types";
+import type { Milestone, ProgressView, Status } from "@/lib/types";
+
+const KIND: Record<Milestone["kind"], string> = { passages: "Reading", chapters: "Chapters", books: "Books", sentences: "Translating", words: "Words", streak: "Days in a row", level: "Level" };
 
 const ORDER: Status[] = ["strong", "shaky", "weak", "rusty", "untested"];
 const MEANING: Record<Status, string> = {
@@ -31,6 +35,11 @@ export default function ProgressPage() {
     .filter((s) => s.mastery !== null && s.status !== "strong")
     .sort((a, b) => a.mastery! - b.mastery!)
     .slice(0, 5);
+  // For each kind of milestone: the next one to reach, and the last one reached.
+  const kinds = [...new Set(data.milestones.map((m) => m.kind))];
+  const upcoming = kinds.map((k) => data.milestones.find((m) => m.kind === k && !m.done)).filter((m): m is Milestone => Boolean(m));
+  const reached = data.milestones.filter((m) => m.done);
+  const r = data.reading;
   const drill = async (id: string) => {
     const v = await act({ type: "drill", skill: id });
     if (v?.session) router.push("/session");
@@ -116,6 +125,58 @@ export default function ProgressPage() {
           note={`with names, they cover ${percent(data.coverage.shown_of_text)} of the text; ${percent(data.coverage.of_text)} counting common words assumed from your level`}
         />
       </div>
+
+      <Card left="How far you have come" right={data.best_streak > 1 ? `Longest run: ${data.best_streak} days` : ""} className="mt-4">
+        <div className="card-body">
+          <div className="grid gap-x-8 gap-y-6 md:grid-cols-3">
+            <WeekBars title="Passages read" values={data.weeks.map((x) => x.passages)} unit="passage" tone="var(--azure-line)" />
+            <WeekBars title="Sentences translated" values={data.weeks.map((x) => x.sentences)} unit="sentence" tone="var(--ochre-line)" />
+            <Trend title="Words you have shown" points={data.history.map((h) => ({ day: h.day, value: h.words }))} unit="words" tone="var(--sage-line)" />
+          </div>
+          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-line pt-5 sm:grid-cols-4">
+            {[
+              { label: "Passages read", value: r.passages.toLocaleString(), note: "in all" },
+              { label: "Chapters finished", value: r.chapters.toLocaleString(), note: `of ${r.chapters_total} in the New Testament` },
+              { label: "Books finished", value: r.finished.length, note: r.finished.length ? r.finished.join(", ") : "none yet" },
+              { label: "Sentences translated", value: r.sentences.toLocaleString(), note: "in all" },
+            ].map((x) => (
+              <div key={x.label}>
+                <dt className="label">{x.label}</dt>
+                <dd className="num mt-1 text-[24px] font-bold leading-none">{x.value}</dd>
+                <dd className="mt-1 text-[12.5px] text-muted">{x.note}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </Card>
+
+      <Card left="Next milestones" right={reached.length ? `${reached.length} reached` : "None reached yet"} className="mt-4">
+        <div>
+          {upcoming.map((m) => (
+            <div key={m.kind} className="row">
+              <span className="w-28 flex-none text-[12px] text-faint">{KIND[m.kind]}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate font-medium">{m.title}</span>
+                <span className="mt-1.5 block max-w-[20rem]">
+                  <Meter value={m.have / m.goal} />
+                </span>
+              </span>
+              <span className="num flex-none text-[13px] text-muted">
+                {m.kind === "level" ? data.cefr.band : `${m.have.toLocaleString()} of ${m.goal.toLocaleString()}`}
+              </span>
+            </div>
+          ))}
+          {reached.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 border-t border-line px-[22px] py-4" aria-label="Milestones reached">
+              {reached.map((m) => (
+                <span key={m.title} className="chip">
+                  <Check size={12} /> {m.title}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </Card>
 
       {w.focus && (
         <div className="card mt-4 px-5 py-4">

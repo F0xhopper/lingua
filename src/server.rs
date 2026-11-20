@@ -238,11 +238,17 @@ pub struct App {
     /// For tests only: the tutor "answers" every question with this text, streamed word by
     /// word, without calling a model. Set with `LINGUA_TUTOR_STUB`.
     pub tutor_stub: Option<String>,
+    /// How reminders are sent; `None` when no mail service is configured.
+    pub mailer: Option<crate::remind::Mailer>,
+    /// What a caller must present to have the reminders sent (`REMINDER_SECRET`).
+    pub reminder_secret: Option<String>,
+    /// The web app's address, for the link in a reminder (`SITE_URL`).
+    pub site: String,
 }
 
 impl App {
     pub fn new(corpus: PathBuf, backend: Backend, ai: Option<Ai>, auth: Auth) -> App {
-        App { corpus, backend, ai, auth, dev_user: LOCAL_USER.into(), locks: Mutex::new(HashMap::new()), recent: Mutex::new(HashMap::new()), daily_calls: 100, per_minute: 20, probe_rate: None, tutor_stub: None }
+        App { corpus, backend, ai, auth, dev_user: LOCAL_USER.into(), locks: Mutex::new(HashMap::new()), recent: Mutex::new(HashMap::new()), daily_calls: 100, per_minute: 20, probe_rate: None, tutor_stub: None, mailer: None, reminder_secret: None, site: "http://localhost:3000".into() }
     }
 
     fn lock_for(&self, user: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -491,15 +497,79 @@ async fn progress(State(app): State<Arc<App>>, ctx: Ctx) -> Api<Json<Value>> {
     Ok(Json(with_tutor(&app, &ctx.user.id, ctx.tz, |e, _| Ok(e.progress())).await?))
 }
 
-async fn settings(State(app): State<Arc<App>>, ctx: Ctx) -> Api<Json<Value>> {
-    Ok(Json(with_tutor(&app, &ctx.user.id, ctx.tz, |e, _| Ok(e.settings())).await?))
+/// The settings, with what only the server knows: whether reminders can be sent at all.
+fn with_server_settings(app: &App, mut v: Value) -> Value {
+    v["reminder"]["available"] = json!(app.mailer.is_some());
+    v
 }
 
-async fn set_settings(State(app): State<Arc<App>>, ctx: Ctx, Json(v): Json<Value>) -> Api<Json<Value>> {
+async fn settings(State(app): State<Arc<App>>, ctx: Ctx) -> Api<Json<Value>> {
+    let v = with_tutor(&app, &ctx.user.id, ctx.tz, |e, _| Ok(e.settings())).await?;
+    Ok(Json(with_server_settings(&app, v)))
+}
+
+async fn set_settings(State(app): State<Arc<App>>, ctx: Ctx, Json(mut v): Json<Value>) -> Api<Json<Value>> {
     let (user, tz) = (ctx.user.id.clone(), ctx.tz);
+    if v["reminder"].is_object() {
+        // Where and when to send it come from the sign-in and the browser's clock, so a
+        // reminder can only ever go to the learner's own address.
+        match (&ctx.user.email, v["reminder"]["on"].as_bool()) {
+            (None, Some(true)) => return Err(ApiError::new(StatusCode::BAD_REQUEST, "A reminder needs an email address, and this account has none.")),
+            (email, _) => v["reminder"]["email"] = json!(email.clone().unwrap_or_default()),
+        }
+        v["reminder"]["tz"] = json!(tz.unwrap_or(0));
+    }
     with_tutor(&app, &user, tz, move |e, _| e.set_settings(&v)).await?;
     // Settings are read when the tutor is built, so answer from a fresh one.
-    Ok(Json(with_tutor(&app, &user, tz, |e, _| Ok(e.settings())).await?))
+    let v = with_tutor(&app, &user, tz, |e, _| Ok(e.settings())).await?;
+    Ok(Json(with_server_settings(&app, v)))
+}
+
+async fn grammar(State(app): State<Arc<App>>, ctx: Ctx) -> Api<Json<Value>> {
+    Ok(Json(with_tutor(&app, &ctx.user.id, ctx.tz, |e, _| Ok(e.grammar())).await?))
+}
+
+#[derive(Deserialize)]
+struct HourQuery {
+    hour: Option<i64>,
+}
+
+/// A calendar file with a daily event at the chosen hour.
+async fn reminder_calendar(State(app): State<Arc<App>>, _ctx: Ctx, axum::extract::Query(q): axum::extract::Query<HourQuery>) -> impl IntoResponse {
+    let body = crate::remind::calendar(q.hour.unwrap_or(18).clamp(0, 23), &app.site);
+    ([(header::CONTENT_TYPE, "text/calendar; charset=utf-8"), (header::CONTENT_DISPOSITION, "attachment; filename=\"lingua-daily.ics\"")], body)
+}
+
+/// True when two strings are equal, taking the same time whatever they hold.
+fn same_secret(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Send the reminders due this hour. Called by a scheduled job, not by a learner: it takes
+/// the shared secret instead of a sign-in.
+async fn reminders_run(State(app): State<Arc<App>>, headers: HeaderMap) -> Api<Json<Value>> {
+    let given = headers.get("x-reminder-secret").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let allowed = app.reminder_secret.as_deref().map(|s| same_secret(s, given)).unwrap_or(false);
+    if !allowed {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "Not allowed."));
+    }
+    let Some(mailer) = app.mailer.clone() else { return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "No mail service is configured.")) };
+    let app2 = app.clone();
+    let report = tokio::task::spawn_blocking(move || -> Result<crate::remind::Report> {
+        // Every learner's reminder, read across accounts: the only query that is not one learner's own.
+        let db: Box<dyn db::Db> = match &app2.backend {
+            Backend::Sqlite(path) => Box::new(db::Sqlite::open(path)?),
+            Backend::Postgres(pool) => Box::new(db::Pg::new(pool)?),
+        };
+        let rows = db.query("SELECT user_id, value FROM prefs WHERE key = 'reminder'", &[])?;
+        drop(db);
+        let learners = rows.iter().filter_map(|r| Some((r.s(0), serde_json::from_str::<crate::remind::Reminder>(&r.s(1)).ok()?))).collect();
+        Ok(crate::remind::run(learners, paths::now(), &mailer, &app2.site, |user, tz| app2.store(user, Some(tz))))
+    })
+    .await
+    .map_err(|e| anyhow!("task failed: {e}"))??;
+    eprintln!("reminders: {report:?}");
+    Ok(Json(json!(report)))
 }
 
 async fn tutor_view(app: &Arc<App>, ctx: &Ctx) -> Api<Json<Value>> {
@@ -764,6 +834,9 @@ pub fn router(app: Arc<App>, origins: Vec<String>) -> Router {
         .route("/api/tutor/stream", post(tutor_stream))
         .route("/api/tutor/feedback", post(tutor_feedback))
         .route("/api/tutor/clear", post(tutor_clear))
+        .route("/api/grammar", get(grammar))
+        .route("/api/reminders/calendar", get(reminder_calendar))
+        .route("/api/reminders/run", post(reminders_run))
         .route("/api/level/reset", post(level_reset))
         .route("/api/account/erase", post(erase))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No such endpoint.") })
@@ -788,6 +861,7 @@ fn env(name: &str) -> Option<String> {
 /// - `ALLOWED_EMAILS`: comma-separated addresses that may use the service (recommended).
 /// - `ALLOWED_ORIGINS`: comma-separated origins that may call the API from a browser.
 /// - `ANTHROPIC_API_KEY`, `LINGUA_MODEL`, `LINGUA_EFFORT`: the tutor's model.
+/// - `RESEND_API_KEY`, `REMINDER_FROM`, `REMINDER_SECRET`, `SITE_URL`: daily reminders by email.
 /// - `LINGUA_CORPUS`: path to `corpus.db` (default: the data directory).
 /// - `PORT`, `HOST`: where to listen (default 127.0.0.1:8787; 0.0.0.0 when `PORT` is set).
 pub fn serve(port: Option<u16>, dev: bool) -> Result<()> {
@@ -855,6 +929,14 @@ pub fn serve(port: Option<u16>, dev: bool) -> Result<()> {
     let mut app = App::new(corpus, backend, ai, auth);
     if let Some(u) = env("LINGUA_DEV_USER") {
         app.dev_user = u;
+    }
+    app.mailer = crate::remind::Mailer::from_env();
+    app.reminder_secret = env("REMINDER_SECRET");
+    if let Some(site) = env("SITE_URL").or_else(|| env("ALLOWED_ORIGINS").and_then(|o| o.split(',').next().map(|s| s.trim().to_string()))) {
+        app.site = site.trim_end_matches('/').to_string();
+    }
+    if app.mailer.is_some() && app.reminder_secret.is_none() {
+        eprintln!("warning: a mail service is configured but REMINDER_SECRET is not set, so no reminders can be sent.");
     }
     app.tutor_stub = env("LINGUA_TUTOR_STUB");
     if app.tutor_stub.is_some() {

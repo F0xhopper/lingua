@@ -133,7 +133,12 @@ fn a_new_learner_starts_at_the_bottom_and_is_given_a_plan() {
     let e = Engine::new(&s, false);
     assert!(s.ability().is_none());
     let t = e.today(&State::default());
-    assert!(t.get("needs_placement").is_none() && t.get("placements").is_none(), "there is no placement to choose");
+    // Nobody is made to choose: the plan is there at once, at the bottom. A starting point
+    // is offered beside it, once, for those who have Latin already.
+    assert!(t.get("needs_placement").is_none(), "placement is never required");
+    assert_eq!(t["welcome"], true);
+    assert_eq!(t["placements"].as_array().unwrap().len(), crate::app::PLACEMENTS.len());
+    assert!(!t["plan"].as_array().unwrap().is_empty());
     assert_eq!(s.ability(), Some(learner::START_LEVEL));
     assert_eq!((t["cefr"]["band"].clone(), t["cefr"]["provisional"].clone()), (json!("A1"), json!(true)));
     // The first sentences are among the very easiest in the corpus.
@@ -144,7 +149,9 @@ fn a_new_learner_starts_at_the_bottom_and_is_given_a_plan() {
     // A level can only be set to one of the fixed starting points, never an arbitrary number.
     e.set_settings(&json!({"level": 99.0})).unwrap();
     assert_eq!(s.ability(), Some(learner::START_LEVEL));
+    assert_eq!(e.today(&State::default())["welcome"], true, "a refused level changes nothing");
     e.set_settings(&json!({"level": 20.0})).unwrap();
+    assert_eq!(e.today(&State::default())["welcome"], false, "a starting point was chosen, so the offer is not made again");
     // Starting again returns to the bottom, closes what was in progress, and keeps the history.
     act(&s, 0.0, Action::Practise);
     act(&s, 0.0, Action::Reveal);
@@ -1169,10 +1176,13 @@ async fn reading_preferences_are_kept_with_the_account_and_only_offered_choices_
     assert!(v["reading"].is_null(), "nothing chosen yet");
     let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"reading": {"font": "lora", "size": "xl", "spacing": "loose", "weight": "medium"}}))).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(v["reading"], json!({"font": "lora", "size": "xl", "spacing": "loose", "weight": "medium"}));
+    assert_eq!(v["reading"], json!({"font": "lora", "size": "xl", "spacing": "loose", "weight": "medium", "punctuation": "on", "macrons": "off", "audio": "off"}));
     // Something that was never offered falls back to the default for that choice alone.
     let (_, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"reading": {"font": "comic", "size": "l", "spacing": 3}}))).await;
-    assert_eq!(v["reading"], json!({"font": "garamond", "size": "l", "spacing": "normal", "weight": "regular"}));
+    assert_eq!(v["reading"], json!({"font": "garamond", "size": "l", "spacing": "normal", "weight": "regular", "punctuation": "on", "macrons": "off", "audio": "off"}));
+    // The newer choices are stored the same way, and only the values on offer.
+    let (_, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"reading": {"size": "l", "punctuation": "off", "macrons": "on", "audio": "loud"}}))).await;
+    assert_eq!((v["reading"]["punctuation"].clone(), v["reading"]["macrons"].clone(), v["reading"]["audio"].clone()), (json!("off"), json!("on"), json!("off")));
     // Saving another setting leaves it alone.
     let (_, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"practice_goal": 10}))).await;
     assert_eq!(v["reading"]["size"], "l");
@@ -1664,7 +1674,7 @@ fn reading_is_the_main_step_and_follows_a_path_from_the_easiest_book() {
     assert_eq!(s.recommended_book().unwrap().name, "John");
 
     // "Begin" with no book chosen starts reading the first book on the path.
-    let (_, v) = act(&s, r, Action::Step);
+    let (_, v) = act(&s, r, Action::Step { index: None });
     assert!(v["passage"]["title"].as_str().unwrap().starts_with("John, from John 1:1"), "{}", v["passage"]["title"]);
     assert_eq!(v["passage"]["sentences"].as_array().unwrap().len(), 4);
     act(&s, r, Action::PProceed);
@@ -1679,7 +1689,7 @@ fn reading_is_the_main_step_and_follows_a_path_from_the_easiest_book() {
     // The day's reading is two passages; the step is done after the second.
     let step = |s: &Store| Engine::new(s, false).today(&State::default())["plan"][0].clone();
     assert_eq!((step(&s)["done"].clone(), step(&s)["reason"].clone()), (json!(false), json!("1 of 2 read today")));
-    act(&s, r, Action::Step);
+    act(&s, r, Action::Step { index: None });
     act(&s, r, Action::PProceed);
     act(&s, r, Action::PMark { sentences: vec![] });
     act(&s, r, Action::Close);
@@ -1739,4 +1749,370 @@ fn practice_is_a_short_check_drawn_mostly_from_the_book_being_read() {
     let t = Engine::new(&s, false).today(&State::default());
     assert_eq!(t["plan"][0]["title"], "Read a passage in Luke");
     assert!(t["plan"].as_array().unwrap().iter().any(|x| x["title"] == "Translate 20 sentences"));
+}
+
+// ---------------------------------------------------------------- placement, writing, the plan
+
+#[test]
+fn the_placement_check_climbs_or_falls_and_leaves_no_record_but_the_level() {
+    let Some(s) = store() else { return };
+    let (_, v) = act(&s, 0.0, Action::Placement);
+    assert_eq!((v["session"]["mode"].clone(), v["session"]["target"].clone()), (json!("placement"), json!(6)));
+    let mut hardest: f64 = 0.0;
+    let mut v = v;
+    for i in 0..6 {
+        assert_eq!(phase(&v), "answering", "sentence {i}");
+        let d = v["session"]["exercise"]["difficulty"].as_f64().unwrap();
+        // Each sentence read with ease is followed by a harder one.
+        assert!(d > hardest - 6.0, "{d} after {hardest}");
+        hardest = hardest.max(d);
+        assert_eq!(v["session"]["exercise"]["new_words"], 0, "nothing is flagged: the check is of the learner, not for them");
+        act(&s, 0.0, Action::Reveal);
+        v = act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] }).1;
+    }
+    assert_eq!(phase(&v), "summary");
+    assert_eq!(v["session"]["summary"]["placed"], true);
+    let level = s.ability().unwrap();
+    assert!(level > 55.0 && level <= 72.0, "read everything with ease: {level}");
+    assert!(hardest > 50.0, "the sentences did get hard: {hardest}");
+    // Nothing else is recorded: no attempts, no words, no skills.
+    assert_eq!(s.scalar("SELECT count(*) FROM attempts WHERE user_id=?1", vals![]), 0);
+    assert_eq!(s.lemmas_tracked(), 0);
+    assert!(s.skill_states().is_empty());
+    assert_eq!(Engine::new(&s, false).today(&State::default())["welcome"], false);
+
+    // Someone who can follow none of it starts at the very beginning; giving up counts as that.
+    act(&s, 0.0, Action::Close);
+    act(&s, 0.0, Action::Placement);
+    for i in 0..6 {
+        if i % 2 == 0 {
+            act(&s, 0.0, Action::GiveUp);
+        } else {
+            act(&s, 0.0, Action::Reveal);
+            act(&s, 0.0, Action::Rate { rating: 1, missed: vec![] });
+        }
+    }
+    assert_eq!(s.ability(), Some(crate::app::PLACEMENTS[0].2));
+
+    // Left half-way, it decides nothing.
+    act(&s, 0.0, Action::Close);
+    s.set_ability(20.0).unwrap();
+    act(&s, 0.0, Action::Placement);
+    act(&s, 0.0, Action::Reveal);
+    act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] });
+    let (_, v) = act(&s, 0.0, Action::End);
+    assert!(v["session"].is_null());
+    assert_eq!(s.ability(), Some(20.0));
+}
+
+#[test]
+fn writing_latin_keeps_the_latin_back_and_does_not_move_the_reading_level() {
+    let Some((s, r)) = placed(1.0) else { return };
+    let (_, v) = act(&s, r, Action::Write);
+    assert_eq!(v["session"]["mode"], "write", "{}", v["notice"]);
+    let ex = &v["session"]["exercise"];
+    assert!(ex["words"].as_array().unwrap().is_empty(), "the Latin is the answer");
+    assert!(ex["context"].is_null() && ex["reference"].is_null());
+    let prompt = ex["prompt"].as_str().unwrap().to_string();
+    assert!(!prompt.is_empty() && ex["bank"].is_null());
+    // The English is that sentence's own, and about its length: the only sentence of its verse.
+    let id = ex["id"].as_i64().unwrap();
+    let full = s.load(Source::Vulgate, id).unwrap();
+    assert_eq!(full.reference, prompt);
+    assert!(full.words.len() <= 9 && prompt.split(' ').count() <= full.words.len() * 2 + 3, "{prompt} / {}", full.text);
+
+    // Looking words up is not on offer; a list of the dictionary forms is.
+    let (_, v) = act(&s, r, Action::Gloss { word: 0 });
+    assert!(v["session"]["exercise"]["words"].as_array().unwrap().is_empty());
+    let (_, v) = act(&s, r, Action::WordBank);
+    let bank = v["session"]["exercise"]["bank"].as_array().unwrap().clone();
+    assert!(!bank.is_empty() && bank.len() <= full.words.len());
+    let lemmas: Vec<&str> = bank.iter().map(|b| b["lemma"].as_str().unwrap()).collect();
+    let mut sorted = lemmas.clone();
+    sorted.sort_by_key(|l| l.to_lowercase());
+    assert_eq!(lemmas, sorted, "alphabetical, so the order gives nothing away");
+
+    // With no model the learner compares their Latin with the Vulgate's and rates it.
+    let (job, v) = act(&s, r, Action::Answer { text: "nescio".into() });
+    assert!(job.is_none());
+    assert_eq!(phase(&v), "self_grade");
+    assert_eq!(v["session"]["exercise"]["words"].as_array().unwrap().len(), full.words.len());
+    let (_, v) = act(&s, r, Action::Rate { rating: 2, missed: vec![] });
+    assert_eq!(phase(&v), "feedback");
+    assert_eq!(v["session"]["has_fixes"], false, "there is no English to correct");
+    assert_eq!(s.ability(), Some(20.0), "the reading level is left alone");
+    assert_eq!(s.counted_attempts(), 0);
+    assert_eq!(s.scalar("SELECT count(*) FROM attempts WHERE user_id=?1 AND mode='write'", vals![]), 1);
+    // No quick check follows, however good the answer.
+    let (_, v) = act(&s, r, Action::Next);
+    assert_ne!(phase(&v), "probe");
+
+    // The Vulgate's own words, whatever the capitals and punctuation, need no judge.
+    if phase(&v) == "answering" {
+        let id = v["session"]["exercise"]["id"].as_i64().unwrap();
+        let text = s.load(Source::Vulgate, id).unwrap().text;
+        let (job, v) = act_ai(&s, r, Action::Answer { text: format!("{}.", text.to_uppercase().replace('U', "V")) });
+        assert!(job.is_none());
+        assert_eq!((phase(&v), v["session"]["self_score"].clone()), ("feedback", json!(1.0)));
+        act(&s, r, Action::Next);
+    }
+
+    // With the model, the Latin goes to a grader of Latin, and the grade is shown like any other.
+    let v = Engine::new(&s, true).view(&State::load(&s));
+    if phase(&v) == "answering" {
+        let (job, _) = act_ai(&s, r, Action::Answer { text: "deus amat mundus".into() });
+        let Some(Job::GradeLatin { seq, ex, .. }) = job else { panic!("expected the Latin grader") };
+        let v = complete(&s, r, Done::Graded { seq, res: Ok(grade(50, &ex.skills, true)) });
+        assert_eq!(phase(&v), "feedback");
+        assert_eq!(v["session"]["has_fixes"], false);
+        assert_eq!(s.ability(), Some(20.0));
+    }
+}
+
+#[test]
+fn any_step_of_the_plan_can_be_started_and_messages_point_somewhere() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let plan = Engine::new(&s, false).today(&State::default())["plan"].as_array().unwrap().clone();
+    let i = plan.iter().position(|p| p["kind"] == "practise").unwrap();
+    assert!(i > 0, "translating is not the first step");
+    let (_, v) = act(&s, r, Action::Step { index: Some(i) });
+    assert_eq!(v["session"]["mode"], "adaptive", "the step chosen, not the next one");
+    act(&s, r, Action::Close);
+    let (_, v) = act(&s, r, Action::Step { index: Some(99) });
+    assert!(v["session"].is_null() && v["passage"].is_null());
+
+    // Nothing to review: the message offers the thing to do instead.
+    let (_, v) = act(&s, r, Action::Review);
+    assert_eq!(v["notice"], "Nothing is due for review.");
+    assert_eq!(v["notice_link"], json!({"label": "Read on", "href": "/read"}));
+    assert_eq!(v["due"], 0);
+    // A message that tells the learner to go somewhere takes them there.
+    Engine::new(&s, false).set_scope(vec![ScopeItem { book_id: 25, from: 1, to: 1 }]).unwrap();
+    let (_, v) = act(&s, r, Action::Drill { skill: "syn.abl_absolute".into() });
+    if v["session"].is_null() {
+        assert_eq!(v["notice_link"]["href"], "/settings#sources", "{}", v["notice"]);
+    }
+    // One that does not has no link.
+    let (_, v) = act(&s, r, Action::Word { text: "zzzz".into() });
+    assert!(v["notice"].as_str().unwrap().contains("zzzz") && v["notice_link"].is_null());
+
+    // The count beside Practise is what a review would hold.
+    Engine::new(&s, false).set_scope(vec![]).unwrap();
+    act(&s, r, Action::Practise);
+    act(&s, r, Action::Gloss { word: 0 });
+    act(&s, r, Action::Reveal);
+    let (_, v) = act(&s, r, Action::Rate { rating: 1, missed: vec![] });
+    assert_eq!(v["due"], 0, "what was missed today comes back tomorrow");
+    s.ux("UPDATE lemma_state SET due = 0 WHERE user_id=?1", vals![]).unwrap();
+    s.ux("UPDATE review SET due = 0 WHERE user_id=?1", vals![]).unwrap();
+    let (_, v) = act(&s, r, Action::Skip);
+    assert!(v["due"].as_i64().unwrap() >= 1, "{}", v["due"]);
+
+    // First-time explanations are shown until they are marked as read, and only known ones are kept.
+    assert_eq!(v["seen"], json!([]));
+    act(&s, r, Action::Seen { guide: "reading".into() });
+    act(&s, r, Action::Seen { guide: "reading".into() });
+    let (_, v) = act(&s, r, Action::Seen { guide: "nonsense".into() });
+    assert_eq!(v["seen"], json!(["reading"]));
+}
+
+#[test]
+fn the_text_is_punctuated_from_its_syntax_and_dictionary_forms_carry_long_marks() {
+    let Some(s) = store() else { return };
+    let load = |citation: &str, nth: i64| -> crate::store::Exercise {
+        let id: i64 = s.corpus.query_row("SELECT id FROM sentences WHERE citation=?1 ORDER BY id LIMIT 1 OFFSET ?2", rusqlite::params![citation, nth], |r| r.get(0)).unwrap();
+        s.load(Source::Vulgate, id).unwrap()
+    };
+    let shown = |ex: &crate::store::Exercise| ex.words.iter().map(|w| format!("{}{}{}", w.form, w.after, if w.glue { "" } else { " " })).collect::<String>().trim().to_string();
+    assert_eq!(shown(&load("John 1:7", 0)), "hic venit in testimonium, ut testimonium perhiberet de lumine, ut omnes crederent per illum.");
+    assert_eq!(shown(&load("John 11:21", 1)), "Domine, si fuisses hic, frater meus non fuisset mortuus.");
+    assert_eq!(shown(&load("John 1:22", 2)), "quid dicis de te ipso?");
+    assert_eq!(shown(&load("Luke 22:51", 0)), "respondens autem Iesus ait:");
+    // The text itself is untouched: the marks travel beside the words.
+    assert!(!load("John 1:7", 0).text.contains(','));
+    // Across the corpus: every sentence ends with a mark, and commas stay in proportion.
+    let ids: Vec<i64> = s.corpus.prepare("SELECT id FROM sentences WHERE id % 37 = 0").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
+    let (mut words, mut commas, mut questions) = (0usize, 0usize, 0usize);
+    for id in &ids {
+        let ex = s.load(Source::Vulgate, *id).unwrap();
+        let last = ex.words.last().unwrap();
+        assert!([".", "?", ":"].contains(&last.after.as_str()), "{}", ex.text);
+        assert!(ex.words.iter().all(|w| !w.glue || w.after.is_empty()), "no mark before an enclitic: {}", ex.text);
+        words += ex.words.len();
+        commas += ex.words.iter().filter(|w| w.after == ",").count();
+        questions += (last.after == "?") as usize;
+    }
+    let per_hundred = 100.0 * commas as f64 / words as f64;
+    assert!((2.0..12.0).contains(&per_hundred), "{per_hundred:.1} commas per hundred words");
+    assert!(questions * 50 > ids.len() && questions * 4 < ids.len(), "{questions} questions in {}", ids.len());
+
+    // Long vowels are marked on dictionary forms when the corpus has them; an older corpus simply has none.
+    let has: bool = s.corpus.prepare("SELECT 1 FROM pragma_table_info('lemmas') WHERE name='long'").and_then(|mut q| q.exists([])).unwrap();
+    assert_eq!(s.long("dico"), if has { "dīco" } else { "" });
+    assert_eq!(s.long("zzzz"), "");
+}
+
+#[test]
+fn progress_shows_the_weeks_the_reading_done_and_what_comes_next() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let p = Engine::new(&s, false).progress();
+    assert_eq!(p["weeks"].as_array().unwrap().len(), 12);
+    assert_eq!(p["reading"], json!({"passages": 0, "chapters": 0, "chapters_total": p["reading"]["chapters_total"], "finished": [], "sentences": 0}));
+    assert!(p["reading"]["chapters_total"].as_i64().unwrap() > 200);
+    let ms = p["milestones"].as_array().unwrap();
+    assert!(ms.iter().all(|m| m["done"] == false) && ms.len() > 20);
+    // A snapshot of today is kept, once, however often the page is opened.
+    Engine::new(&s, false).progress();
+    let history = Engine::new(&s, false).progress()["history"].as_array().unwrap().clone();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0]["level"], 20.0);
+
+    // Read a passage and translate a sentence.
+    act(&s, r, Action::Read { book_id: None });
+    act(&s, r, Action::PProceed);
+    act(&s, r, Action::PMark { sentences: vec![] });
+    act(&s, r, Action::Reveal);
+    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    let p = Engine::new(&s, false).progress();
+    assert_eq!(p["weeks"][11], json!({"sentences": 1, "passages": 1}));
+    assert_eq!((p["reading"]["passages"].clone(), p["reading"]["sentences"].clone()), (json!(1), json!(1)));
+    assert_eq!((p["streak"].clone(), p["best_streak"].clone()), (json!(1), json!(1)));
+    let first = p["milestones"].as_array().unwrap().iter().find(|m| m["title"] == "Your first passage").unwrap().clone();
+    assert_eq!(first["done"], true);
+    // A chapter counts once its last sentence has been read.
+    let john = s.reading_path()[0].id;
+    let end_of_one: i64 = s.corpus.query_row("SELECT max(id) FROM sentences WHERE book_id=?1 AND chapter=1", rusqlite::params![john], |r| r.get(0)).unwrap();
+    s.set_bookmark(john, end_of_one - 1).unwrap();
+    assert_eq!(Engine::new(&s, false).progress()["reading"]["chapters"], 0);
+    s.set_bookmark(john, end_of_one).unwrap();
+    let p = Engine::new(&s, false).progress();
+    assert_eq!(p["reading"]["chapters"], 1);
+    assert_eq!(p["milestones"].as_array().unwrap().iter().find(|m| m["kind"] == "chapters").unwrap()["done"], true);
+}
+
+#[test]
+fn the_grammar_reference_explains_every_skill_with_an_example_from_the_text() {
+    let Some(s) = store() else { return };
+    let g = Engine::new(&s, false).grammar();
+    let skills = g["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), crate::skills::SKILLS.len());
+    assert!(skills.iter().all(|k| !k["card"].as_str().unwrap().is_empty()));
+    let with_example = skills.iter().filter(|k| k["example"].is_object()).count();
+    assert!(with_example * 10 >= skills.len() * 9, "{with_example} of {} have an example", skills.len());
+    let abl = skills.iter().find(|k| k["id"] == "syn.abl_absolute").unwrap();
+    assert!(!abl["example"]["words"].as_array().unwrap().is_empty() && !abl["example"]["translation"].as_str().unwrap().is_empty());
+    assert_eq!(g["contrasts"].as_array().unwrap().len(), learner::CONTRASTS.len());
+}
+
+// ---------------------------------------------------------------- reminders
+
+#[test]
+fn a_reminder_goes_out_once_at_the_chosen_hour_and_only_when_something_is_waiting() {
+    use crate::remind::{self, Mail, Mailer, Reminder};
+    let Some(c) = corpus() else { return };
+    let path = user_db();
+    let open = |_: &str, tz: i64| -> anyhow::Result<Store> {
+        let mut s = Store::with_db(&c, Box::new(Sqlite::open(&path)?), LOCAL_USER)?;
+        s.tz_offset = Some(tz);
+        Ok(s)
+    };
+    let outbox = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Mail>::new()));
+    let mailer = Mailer::Outbox(outbox.clone());
+    // 18:30 on the learner's clock, which is two hours ahead of UTC.
+    let tz = 2 * 3600;
+    let now = paths::now();
+    let at_18 = now - (now + tz).rem_euclid(DAY) + 18 * 3600 + 1800;
+    let r = Reminder { on: true, hour: 18, tz, email: "reader@example.com".into(), sent: 0 };
+    assert!(r.due(at_18) && !r.due(at_18 + 3600) && !r.due(at_18 - 3600));
+    assert!(!Reminder { on: false, ..r.clone() }.due(at_18) && !Reminder { email: String::new(), ..r.clone() }.due(at_18));
+
+    let learners = || vec![(LOCAL_USER.to_string(), Reminder::load(&open("", tz).unwrap()))];
+    r.save(&open("", tz).unwrap()).unwrap();
+    // The wrong hour: nothing.
+    let report = remind::run(learners(), at_18 + 3 * 3600, &mailer, "https://lingua.example", open);
+    assert_eq!((report.on, report.sent), (1, 0));
+    // The right hour: one message, saying what is next.
+    let report = remind::run(learners(), at_18, &mailer, "https://lingua.example", open);
+    assert_eq!((report.sent, report.failed), (1, 0));
+    let sent = outbox.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "reader@example.com");
+    assert!(sent[0].text.contains("Next: Read") && sent[0].text.contains("https://lingua.example") && sent[0].text.contains("turn it off"), "{}", sent[0].text);
+    // Asked again within the hour: it has gone already.
+    let report = remind::run(learners(), at_18 + 600, &mailer, "https://lingua.example", open);
+    assert_eq!(report.sent, 0);
+    assert_eq!(outbox.lock().unwrap().len(), 1);
+    // The next day it would go again, unless the learner has already been in.
+    assert!(Reminder::load(&open("", tz).unwrap()).due(at_18 + DAY));
+    let s = open("", tz).unwrap();
+    s.set_ability(20.0).unwrap();
+    act(&s, 0.0, Action::Practise);
+    act(&s, 0.0, Action::Reveal);
+    act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] });
+    let mut again = Reminder::load(&s);
+    again.sent = 0;
+    assert!(remind::compose(&s, &again, "https://lingua.example").is_none(), "they have worked today");
+
+    // The calendar file repeats daily at the hour, in local time.
+    let ics = remind::calendar(7, "https://lingua.example");
+    assert!(ics.contains("RRULE:FREQ=DAILY") && ics.contains("T070000\r\n") && ics.contains("URL:https://lingua.example") && ics.ends_with("END:VCALENDAR\r\n"));
+}
+
+#[tokio::test]
+async fn reminders_are_set_for_the_learners_own_address_and_sent_only_with_the_secret() {
+    use crate::remind::{Mail, Mailer};
+    let Some(c) = corpus() else { return };
+    let outbox = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Mail>::new()));
+    let auth = Supabase::new("https://example.supabase.co/", Some(SECRET.into()), None).with_keys(jwks());
+    let mut app = App::new(c, Backend::Sqlite(user_db()), None, Auth::Supabase(auth));
+    app.mailer = Some(Mailer::Outbox(outbox.clone()));
+    app.reminder_secret = Some("s3cret".into());
+    app.site = "https://lingua.example".into();
+    let app = server::router(Arc::new(app), vec![]);
+    let token = hs256(&claims("7f3c1a52-0000-4000-8000-000000000001", "reader@example.com"));
+
+    let (_, v, _) = call(&app, "GET", "/api/settings", Some(&token), None).await;
+    assert_eq!(v["reminder"], json!({"on": false, "hour": 18, "email": "", "available": true}));
+    // The address is the one signed in with, whatever the page sends.
+    let (st, v, _) = call(&app, "POST", "/api/settings", Some(&token), Some(json!({"reminder": {"on": true, "hour": 7, "email": "someone.else@example.com"}}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["reminder"], json!({"on": true, "hour": 7, "email": "reader@example.com", "available": true}));
+
+    // Sending needs the secret, not a sign-in.
+    let run = |secret: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut req = Request::builder().method("POST").uri("/api/reminders/run");
+            if let Some(s) = secret {
+                req = req.header("x-reminder-secret", s);
+            }
+            let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    assert_eq!(run(None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(run(Some("wrong!")).await.0, StatusCode::UNAUTHORIZED);
+    let (st, report) = run(Some("s3cret")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(report["on"], 1);
+    // Whether it went depends on the hour the test runs at; if it did, it went to the learner.
+    let sent = outbox.lock().unwrap().clone();
+    assert_eq!(sent.len() as u64, report["sent"].as_u64().unwrap());
+    assert!(sent.iter().all(|m| m.to == "reader@example.com"));
+
+    // The calendar file is for signed-in learners, at the hour asked for.
+    let (st, _, headers) = call(&app, "GET", "/api/reminders/calendar?hour=7", Some(&token), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/calendar"));
+    assert_eq!(call(&app, "GET", "/api/reminders/calendar", None, None).await.0, StatusCode::UNAUTHORIZED);
+
+    // Without a mail service the setting says so, and turning a reminder on with no address is refused.
+    let Some(dev) = dev_app() else { return };
+    let (_, v, _) = call(&dev, "GET", "/api/settings", None, None).await;
+    assert_eq!(v["reminder"]["available"], false);
+    let (st, v, _) = call(&dev, "POST", "/api/settings", None, Some(json!({"reminder": {"on": true}}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(call(&dev, "GET", "/api/grammar", None, None).await.0, StatusCode::OK);
 }

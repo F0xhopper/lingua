@@ -20,6 +20,13 @@ const nextConfig: NextConfig = {
     // Grading a translation can take a while; do not cut the proxied request short.
     proxyTimeout: 180_000,
   },
+  // Drill and Compose are now sections of Practise; old links and bookmarks still arrive.
+  async redirects() {
+    return [
+      { source: "/drill", destination: "/practise#drill", permanent: false },
+      { source: "/compose", destination: "/practise#generate", permanent: false },
+    ];
+  },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${api}/api/:path*` }];
   },

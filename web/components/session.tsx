@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, X } from "lucide-react";
-import { Latin, WordTable } from "@/components/latin";
+import { Guide } from "@/components/guide";
+import { headword, Latin, WordTable } from "@/components/latin";
 import { Pilcrow } from "@/components/ornaments";
 import { Card, CountUp, Key, Meter, Working } from "@/components/ui";
 import { percent, plural } from "@/lib/format";
+import { useReading } from "@/lib/hooks";
 import { modeTone, toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { SessionView } from "@/lib/types";
@@ -17,6 +19,14 @@ const RATINGS = [
   { label: "Partly", hint: "The gist, with real gaps" },
   { label: "Mostly", hint: "One slip or doubt" },
   { label: "Fully", hint: "I read it correctly" },
+];
+
+/** The same four answers, as they read for Latin the learner wrote. */
+const WRITTEN = [
+  { label: "Lost", hint: "I could not write it" },
+  { label: "Partly", hint: "Several forms wrong" },
+  { label: "Mostly", hint: "One slip in an ending" },
+  { label: "Fully", hint: "The same, or as good" },
 ];
 
 /** Run `fn` when Enter is pressed outside a text field. */
@@ -39,7 +49,7 @@ function useEnter(fn: (() => void) | null) {
   }, []);
 }
 
-function Field({ placeholder, onSubmit, disabled, button, autoFocus = true }: { placeholder: string; onSubmit: (text: string) => void; disabled?: boolean; button: string; autoFocus?: boolean }) {
+function Field({ placeholder, onSubmit, disabled, button, autoFocus = true, latin = false }: { placeholder: string; onSubmit: (text: string) => void; disabled?: boolean; button: string; autoFocus?: boolean; latin?: boolean }) {
   const [text, setText] = useState("");
   const send = () => {
     if (text.trim() && !disabled) onSubmit(text.trim());
@@ -53,6 +63,11 @@ function Field({ placeholder, onSubmit, disabled, button, autoFocus = true }: { 
         value={text}
         autoFocus={autoFocus}
         maxLength={1200}
+        // Latin typed by the learner is left alone: no correcting it into English words.
+        lang={latin ? "la" : undefined}
+        autoCapitalize={latin ? "none" : undefined}
+        autoCorrect={latin ? "off" : undefined}
+        spellCheck={latin ? false : undefined}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
@@ -105,7 +120,13 @@ export function Session({ s }: { s: SessionView }) {
   const [asking, setAsking] = useState(false);
 
   const errors = useMemo(() => new Set((s.grade?.errors ?? []).flatMap((e) => e.token_indices)), [s.grade]);
-  const quick = view?.answer_mode === "quick" && !typing;
+  const { reading } = useReading();
+  const write = s.mode === "write";
+  const placing = s.mode === "placement";
+  // The placement check is always read-and-rate: it is meant to take two minutes.
+  const quick = placing || (view?.answer_mode === "quick" && !typing);
+  // When writing Latin, the Latin is held back until there is an answer to compare it with.
+  const hidden = write && (ex?.words.length ?? 0) === 0;
 
   const primary: (() => void) | null = working
     ? null
@@ -143,6 +164,30 @@ export function Session({ s }: { s: SessionView }) {
         </button>
       </div>
 
+      {s.phase === "answering" && !placing && !write && (
+        <Guide id="sentence" title="How a sentence works">
+          <ul>
+            <li>Tap any word. <b>Meaning</b> and <b>Parse</b> show what it is; each costs a little of the score and stores the word for review.</li>
+            <li><b>Not sure</b> stores the word without showing it, at no cost.</li>
+            <li>Then give the English. Afterwards every word opens freely, and what you missed is tied to the exact Latin words.</li>
+          </ul>
+        </Guide>
+      )}
+      {s.phase === "answering" && write && (
+        <Guide id="write" title="Writing Latin">
+          <ul>
+            <li>Put the English into Latin. Word order is free, and any correct Latin counts, not only the Vulgate&rsquo;s wording.</li>
+            <li>Capitals, punctuation and long marks do not matter.</li>
+            <li>Stuck for vocabulary? <b>Show the words</b> lists the dictionary forms you need, for a small cost; the endings are still yours to find.</li>
+          </ul>
+        </Guide>
+      )}
+      {placing && s.phase === "answering" && s.done === 0 && (
+        <p className="mb-5 max-w-[60ch] text-[13.5px] text-muted">
+          Six short sentences. Read each, look at the translation, and say honestly how much you followed. They get harder or easier as you go, and where they settle is where you start. Nothing else is recorded.
+        </p>
+      )}
+
       {s.phase === "card" && s.card && (
         <Card left="Before you begin">
           <div className="card-body">
@@ -176,7 +221,14 @@ export function Session({ s }: { s: SessionView }) {
             </p>
           )}
 
-          <Latin
+          {write && (
+            <p className={hidden ? "text-[21px] font-medium leading-snug tracking-tight" : "mb-3 text-[14px] text-muted"}>
+              {!hidden && <span className="label mr-2">English</span>}
+              {ex.prompt}
+            </p>
+          )}
+          {!hidden && write && <div className="label mb-1">The Vulgate has</div>}
+          {!hidden && <Latin
             versal
             key={s.phase === "answering" || s.phase === "grading" ? "work" : s.phase}
             words={ex.words}
@@ -190,9 +242,9 @@ export function Session({ s }: { s: SessionView }) {
                   ? new Set(s.fix.tokens)
                   : undefined
             }
-            picked={s.phase === "self_grade" ? missed : undefined}
+            picked={s.phase === "self_grade" && !write && !placing ? missed : undefined}
             onPick={
-              s.phase === "self_grade"
+              s.phase === "self_grade" && !write && !placing
                 ? (i) =>
                     setMissed((m) => {
                       const n = new Set(m);
@@ -201,14 +253,14 @@ export function Session({ s }: { s: SessionView }) {
                     })
                 : undefined
             }
-            onGloss={s.phase === "answering" ? (i) => act({ type: "gloss", word: i }) : undefined}
-            onParse={s.phase === "answering" ? (i) => act({ type: "parse", word: i }) : undefined}
-            onUnsure={s.phase === "answering" ? (i) => act({ type: "unsure", word: i }) : undefined}
-          />
+            onGloss={s.phase === "answering" && !placing ? (i) => act({ type: "gloss", word: i }) : undefined}
+            onParse={s.phase === "answering" && !placing ? (i) => act({ type: "parse", word: i }) : undefined}
+            onUnsure={s.phase === "answering" && !placing ? (i) => act({ type: "unsure", word: i }) : undefined}
+          />}
           </div>
 
           <div className="mt-6 space-y-5">
-            {s.note && s.phase === "answering" && (
+            {s.note && (s.phase === "answering" || (write && s.phase === "feedback")) && (
               <p className="flex items-center gap-2 text-[13.5px] text-muted">
                 {s.note.right ? <Check size={14} /> : <X size={14} />} {s.note.text}
               </p>
@@ -231,28 +283,58 @@ export function Session({ s }: { s: SessionView }) {
 
             {s.phase === "answering" && (
               <div>
+                {write && ex.bank && (
+                  <div className="inset mb-4 px-4 py-3" aria-label="Words to use">
+                    <div className="label mb-2">Words to use, in their dictionary forms</div>
+                    <ul className="grid gap-x-6 gap-y-1 text-[13.5px] sm:grid-cols-2">
+                      {ex.bank.map((b) => (
+                        <li key={b.lemma}>
+                          <span className="serif text-[16px] italic" lang="la">{headword(b, reading.macrons === "on")}</span>
+                          <span className="text-muted"> — {b.gloss || "no gloss recorded"}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {quick ? (
                   <div className="card card-body">
-                    <p className="text-muted">Read it and translate it in your head, tapping any word you need. Then check yourself.</p>
+                    <p className="text-muted">
+                      {placing
+                        ? "Read it through once, as you would a line in a book."
+                        : write
+                          ? "Say it in Latin in your head, or write it on paper. Then compare it with the Vulgate."
+                          : "Read it and translate it in your head, tapping any word you need. Then check yourself."}
+                    </p>
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                       <button className="btn btn-primary btn-lg" onClick={() => act({ type: "reveal" })} disabled={working}>
-                        Show the translation <Key />
+                        {write ? "Show the Latin" : "Show the translation"} <Key />
                       </button>
-                      <button className="btn btn-lg btn-quiet" onClick={() => setTyping(true)}>
-                        Type it instead
-                      </button>
+                      {!placing && (
+                        <button className="btn btn-lg btn-quiet" onClick={() => setTyping(true)}>
+                          Type it instead
+                        </button>
+                      )}
                     </div>
                   </div>
+                ) : write ? (
+                  <Field latin placeholder="Your Latin" button={view?.ai ? "Check" : "Compare"} disabled={working} onSubmit={(text) => act({ type: "answer", text })} />
                 ) : (
                   <Field placeholder="Your translation" button={view?.ai ? "Check" : "Compare"} disabled={working} onSubmit={(text) => act({ type: "answer", text })} />
                 )}
                 <div className="mt-3 flex flex-wrap gap-1">
+                  {write && !ex.bank && (
+                    <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "word_bank" })} disabled={working}>
+                      Show the words
+                    </button>
+                  )}
                   <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "give_up" })} disabled={working}>
-                    Show answer
+                    {placing ? "I cannot read this one" : "Show answer"}
                   </button>
-                  <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "skip" })} disabled={working}>
-                    Skip
-                  </button>
+                  {!placing && (
+                    <button className="btn btn-sm btn-quiet" onClick={() => act({ type: "skip" })} disabled={working}>
+                      Skip
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -260,7 +342,7 @@ export function Session({ s }: { s: SessionView }) {
             {s.phase === "grading" && (
               <div className="card card-body flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <Working>The tutor is reading your translation</Working>
+                  <Working>{write ? "The tutor is reading your Latin" : "The tutor is reading your translation"}</Working>
                   <p className="mt-2 text-[13.5px] text-muted">“{s.answer}”</p>
                 </div>
                 <button className="btn btn-sm" onClick={() => act({ type: "cancel_wait" })}>
@@ -272,9 +354,9 @@ export function Session({ s }: { s: SessionView }) {
             {s.phase === "self_grade" && (
               <>
                 {s.error && <p className="text-[13.5px] text-muted">{s.error}</p>}
-                <Card left="Reference" right="Douay-Rheims">
+                <Card left={write ? "Compare" : "Reference"} right={write ? "The Vulgate is above" : "Douay-Rheims"}>
                   <div className="card-body">
-                    <p className="prose">{ex.reference}</p>
+                    <p className="prose">{write ? "Any correct Latin for the English counts: a different order or a synonym is not a mistake. Check each ending against the Vulgate’s." : ex.reference}</p>
                     {s.answer && (
                       <p className="mt-3 border-t border-line pt-3 text-[13.5px] text-muted">
                         <span className="label mr-2">You wrote</span>
@@ -285,13 +367,17 @@ export function Session({ s }: { s: SessionView }) {
                 </Card>
                 <WordTable words={ex.words} />
                 <div>
-                  <p className="mb-1 font-medium">How well did you read it?</p>
+                  <p className="mb-1 font-medium">{write ? "How close was your Latin?" : "How well did you read it?"}</p>
                   <p className="mb-3 text-[13px] text-muted">
-                    Tap any words above that you did not know: they will come back for review.
+                    {write
+                      ? "Be strict about endings: that is what this trains."
+                      : placing
+                        ? "Go by what you understood before the translation appeared."
+                        : "Tap any words above that you did not know: they will come back for review."}
                     {missed.size > 0 && ` ${plural(missed.size, "word")} marked.`}
                   </p>
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                    {RATINGS.map((r, i) => (
+                    {(write ? WRITTEN : RATINGS).map((r, i) => (
                       <button key={r.label} className="btn !h-auto flex-col !gap-0.5 !rounded-2xl !py-3.5" disabled={working} onClick={() => act({ type: "rate", rating: i + 1, missed: [...missed] })}>
                         <span className="text-[15px] font-semibold">{r.label}</span>
                         <span className="text-[11.5px] font-normal text-muted">{r.hint}</span>
@@ -406,7 +492,16 @@ function Feedback({ s, everyWord, setEveryWord, asking, setAsking }: { s: Sessio
   const g = s.grade;
   const delta = s.applied ? s.applied.after - s.applied.before : 0;
   const score = g ? g.score : s.self_score !== null ? Math.round(s.self_score * 100) : 0;
-  const heading = s.gave_up ? "Shown" : g ? (VERDICT[g.verdict] ?? "Checked") : s.self_score !== null ? `You said: ${RATINGS[[0.1, 0.45, 0.75, 1].indexOf(s.self_score)]?.label.toLowerCase() ?? "rated"}` : "Checked";
+  const write = s.mode === "write";
+  const heading = s.gave_up
+    ? "Shown"
+    : g
+      ? write
+        ? ({ correct: "Good Latin", minor_errors: "Nearly there", major_errors: "Partly right", wrong: "Not yet" }[g.verdict] ?? "Checked")
+        : (VERDICT[g.verdict] ?? "Checked")
+      : s.self_score !== null
+        ? `You said: ${RATINGS[[0.1, 0.45, 0.75, 1].indexOf(s.self_score)]?.label.toLowerCase() ?? "rated"}`
+        : "Checked";
   const showWords = everyWord || s.gave_up;
 
   return (
@@ -443,11 +538,11 @@ function Feedback({ s, everyWord, setEveryWord, asking, setAsking }: { s: Sessio
             )}
             {g?.good_translation && (
               <div className="grid gap-x-4 sm:grid-cols-[6.5rem_1fr]">
-                <dt className="label pt-1">Literally</dt>
-                <dd>{g.good_translation}</dd>
+                <dt className="label pt-1">{write ? "Corrected" : "Literally"}</dt>
+                <dd lang={write ? "la" : undefined} className={write ? "serif text-[17px] italic" : undefined}>{g.good_translation}</dd>
               </div>
             )}
-            {ex.reference && (
+            {ex.reference && !write && (
               <div className="grid gap-x-4 sm:grid-cols-[6.5rem_1fr]">
                 <dt className="label pt-1">Reference</dt>
                 <dd className="text-muted">{ex.reference}</dd>
@@ -571,6 +666,40 @@ function Summary({ s }: { s: SessionView }) {
   const delta = sum.level - sum.start_level;
   const warmup = s.mode === "warmup";
   useEnter(working ? null : () => act(sum.next ? { type: "continue" } : { type: "close" }));
+
+  // The placement check has one result: where to start.
+  if (sum.placed)
+    return (
+      <div className="page rise">
+        <div className="mb-6 text-center" style={toneVars(modeTone(s.mode))}>
+          <span className="tile tile-solid pop mx-auto mb-4 !h-12 !w-12 !rounded-2xl">
+            <Check size={24} strokeWidth={2.6} />
+          </span>
+          <h1 className="title">Your starting point</h1>
+          <p className="subtitle mx-auto mt-1 max-w-[52ch]">
+            {sum.level_label}: level {sum.level.toFixed(0)} of 100. Your sentences will start about as hard as the ones you just found comfortable, and keep adjusting from there.
+          </p>
+        </div>
+        <Card left="What this means" right={`${sum.cefr.band} · ${sum.cefr.name}`}>
+          <div className="card-body text-[13.5px] text-muted">
+            <p>
+              The band ({sum.cefr.band}) is separate from the level. It rises only when your vocabulary and grammar have been shown in real work, so it starts low for everyone and catches up as you read.
+            </p>
+            <p className="mt-2">If the first sentences feel wrong, the check can be taken again from Settings.</p>
+          </div>
+        </Card>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          {sum.next && (
+            <button className="btn btn-primary btn-lg" onClick={() => act({ type: "continue" })} disabled={working}>
+              Begin: {sum.next.title} <ArrowRight size={16} />
+            </button>
+          )}
+          <Link href="/" className="btn btn-lg btn-quiet" onClick={() => void act({ type: "close" })}>
+            Back to today
+          </Link>
+        </div>
+      </div>
+    );
 
   const line = (label: string, value: ReactNode) => (
     <div className="flex items-baseline justify-between gap-4 border-t border-line py-2.5 first:border-t-0">

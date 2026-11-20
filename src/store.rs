@@ -55,6 +55,13 @@ pub struct Word {
     /// True when no space follows this word (enclitics).
     #[serde(default)]
     pub glue: bool,
+    /// The punctuation that follows this word in a modern edition ("" for none). The
+    /// treebank has none: it is worked out from the syntax when the sentence is loaded.
+    #[serde(default)]
+    pub after: String,
+    /// The dictionary form with its long vowels marked ("" when it is not known).
+    #[serde(default)]
+    pub long: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -129,6 +136,8 @@ pub struct Coverage {
 #[derive(Clone, Debug, Serialize)]
 pub struct TrackedWord {
     pub lemma: String,
+    /// The dictionary form with its long vowels marked, or "".
+    pub long: String,
     pub gloss: String,
     pub due: i64,
     pub ivl: i64,
@@ -155,6 +164,9 @@ pub struct Store {
     known: RefCell<Option<HashSet<String>>>,
     glosses: RefCell<Option<HashMap<String, String>>>,
     duplicates: RefCell<Option<HashSet<i64>>>,
+    /// Dictionary forms with long vowels marked. Empty when the corpus was built before
+    /// they were added.
+    longs: RefCell<Option<HashMap<String, String>>>,
     /// Set when a query on the learner's data fails, so the request can be refused
     /// instead of carrying on as if there were no data.
     failed: std::cell::Cell<bool>,
@@ -176,7 +188,7 @@ impl Store {
         }
         let conn = Connection::open_with_flags(corpus, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .context("opening the corpus")?;
-        Ok(Store { corpus: conn, db, user: user.to_string(), tz_offset: None, lemmas: RefCell::new(None), known: RefCell::new(None), glosses: RefCell::new(None), duplicates: RefCell::new(None), failed: std::cell::Cell::new(false) })
+        Ok(Store { corpus: conn, db, user: user.to_string(), tz_offset: None, lemmas: RefCell::new(None), known: RefCell::new(None), glosses: RefCell::new(None), duplicates: RefCell::new(None), longs: RefCell::new(None), failed: std::cell::Cell::new(false) })
     }
 
     // ---- plumbing ----
@@ -446,6 +458,21 @@ impl Store {
         }
     }
 
+    /// The dictionary form of a lemma with its long vowels marked, or "" when it is not
+    /// known (or the corpus was built before these were added).
+    pub fn long(&self, lemma: &str) -> String {
+        if self.longs.borrow().is_none() {
+            let mut map = HashMap::new();
+            if let Ok(mut st) = self.corpus.prepare("SELECT lemma, long FROM lemmas WHERE long != ''") {
+                if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                    map.extend(rows.flatten());
+                }
+            }
+            *self.longs.borrow_mut() = Some(map);
+        }
+        self.longs.borrow().as_ref().and_then(|m| m.get(lemma).cloned()).unwrap_or_default()
+    }
+
     /// Glosses looked up from the model are shared by every learner.
     pub fn cache_gloss(&self, lemma: &str, gloss: &str) -> Result<()> {
         self.db.exec(
@@ -483,19 +510,41 @@ impl Store {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .with_context(|| format!("sentence {id} not found"))?;
-        let mut st = self.corpus.prepare("SELECT form, lemma, pos, morph, after FROM tokens WHERE sentence_id=?1 ORDER BY idx")?;
+        let mut st = self.corpus.prepare("SELECT form, lemma, pos, morph, after, head_idx, relation FROM tokens WHERE sentence_id=?1 ORDER BY idx")?;
         let rows = st.query_map(params![id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+            ))
         })?;
         let mut words = Vec::new();
+        let mut syntax: Vec<(Option<usize>, String)> = Vec::new();
         for r in rows {
-            let (form, lemma, pos, morph, after) = r?;
+            let (form, lemma, pos, morph, after, head, relation) = r?;
             let parse = skills::describe(&pos, &morph);
             let gloss = self.gloss(&lemma);
-            words.push(Word { form, lemma, pos, morph, parse, gloss, glue: after.is_empty() });
+            let long = self.long(&lemma);
+            syntax.push((head.and_then(|h| usize::try_from(h).ok()), relation));
+            words.push(Word { form, lemma, pos, morph, parse, gloss, glue: after.is_empty(), after: String::new(), long });
         }
         if let Some(last) = words.last_mut() {
             last.glue = false;
+        }
+        let toks: Vec<crate::punct::Tok> =
+            words.iter().zip(&syntax).map(|(w, (head, relation))| crate::punct::Tok { lemma: &w.lemma, pos: &w.pos, morph: &w.morph, relation, head: *head }).collect();
+        let marks = crate::punct::punctuate(&toks, &reference);
+        drop(toks);
+        let last = words.len().saturating_sub(1);
+        for (i, (w, mark)) in words.iter_mut().zip(marks).enumerate() {
+            // Nothing comes between a word and the enclitic joined to it.
+            if !w.glue || i == last {
+                w.after = mark;
+            }
         }
         let mut st = self.corpus.prepare("SELECT skill FROM sentence_skills WHERE sentence_id=?1")?;
         let skills: Vec<String> = st.query_map(params![id], |r| r.get(0))?.flatten().collect();
@@ -702,7 +751,7 @@ impl Store {
             .iter()
             .map(|r| {
                 let lemma = r.s(0);
-                TrackedWord { gloss: self.gloss(&lemma), lemma, due: r.i(1), ivl: r.i(2), lapses: r.i(3), last_ts: r.i(4) }
+                TrackedWord { gloss: self.gloss(&lemma), long: self.long(&lemma), lemma, due: r.i(1), ivl: r.i(2), lapses: r.i(3), last_ts: r.i(4) }
             })
             .collect()
     }
@@ -789,6 +838,29 @@ impl Store {
     /// Scores of the latest counted attempts, most recent first.
     pub fn recent_scores(&self, n: i64) -> Vec<f64> {
         self.uq("SELECT score FROM attempts WHERE user_id=?1 AND counted=1 ORDER BY id DESC LIMIT ?2", vals![n]).iter().map(|r| r.f(0)).collect()
+    }
+
+    /// Passages read for the first time, ever.
+    pub fn passages_read(&self) -> i64 {
+        self.scalar("SELECT count(*) FROM attempts WHERE user_id=?1 AND mode='reading'", vals![])
+    }
+
+    /// Sentences worked on, ever: everything except passages read.
+    pub fn sentences_done(&self) -> i64 {
+        self.scalar("SELECT count(*) FROM attempts WHERE user_id=?1 AND mode NOT IN ('reading','rereading')", vals![])
+    }
+
+    /// Every book with a place kept in it: (book, the last sentence read).
+    pub fn bookmarks(&self) -> Vec<(i64, i64)> {
+        self.uq("SELECT book_id, sentence_id FROM bookmarks WHERE user_id=?1", vals![]).iter().map(|r| (r.i(0), r.i(1))).collect()
+    }
+
+    /// Chapters read to the end in one book, given the last sentence read in it.
+    pub fn chapters_read(&self, book_id: i64, mark: i64) -> i64 {
+        let chapter: i64 = self.corpus.query_row("SELECT chapter FROM sentences WHERE id=?1 AND book_id=?2", params![mark, book_id], |r| r.get(0)).unwrap_or(0);
+        // The chapter the place is in counts only when the place is its last sentence.
+        let more: i64 = self.corpus.query_row("SELECT count(*) FROM sentences WHERE book_id=?1 AND chapter=?2 AND id > ?3", params![book_id, chapter, mark], |r| r.get(0)).unwrap_or(0);
+        if more == 0 { chapter } else { (chapter - 1).max(0) }
     }
 
     // ---- the session in progress (web) ----

@@ -18,8 +18,9 @@ const GROUPS: { title: string; keys: { keys: string[]; then?: string[]; does: st
     keys: [
       { keys: ["G"], then: ["T"], does: "Today" },
       { keys: ["G"], then: ["R"], does: "Read" },
-      { keys: ["G"], then: ["D"], does: "Drill" },
+      { keys: ["G"], then: ["D"], does: "Practise: translate, review and drill" },
       { keys: ["G"], then: ["W"], does: "Words" },
+      { keys: ["G"], then: ["G"], does: "Grammar" },
       { keys: ["G"], then: ["P"], does: "Progress" },
       { keys: ["G"], then: ["S"], does: "Settings" },
     ],

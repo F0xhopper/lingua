@@ -61,6 +61,7 @@ Copy `.env.example` to `.env` and fill it in. The ones that matter:
 | `AI_DAILY_LIMIT` | Model requests one account may make per day (default 100). Kept in the database, so it survives restarts. |
 | `ANTHROPIC_API_KEY` | For grading, questions and composing. Optional. |
 | `ALLOWED_ORIGINS` | Only if browsers call the API directly instead of through the web app's proxy. |
+| `RESEND_API_KEY`, `REMINDER_FROM`, `REMINDER_SECRET`, `SITE_URL` | Optional: daily reminders by email. See Reminders below. |
 
 The service refuses to start without `SUPABASE_URL` and `DATABASE_URL` unless `--dev` is passed, and checks at start that the tables exist. `GET /api/health` is the health check.
 
@@ -100,14 +101,14 @@ The Fly.io app is defined in `fly.toml`: one small machine in London that stops 
 | Menu | What it does |
 |---|---|
 | Read | The main activity. A passage of consecutive sentences to read for meaning, then a few questions; you translate only the sentences you did not follow. The books are laid out as a path from the easiest (John) to the hardest, with how each sits against your level; the app recommends the next one and moves you on when a book is finished, and you can read any book at any time. Passages come back to be read again after about 3 and 10 days |
-| Translate | A short translation check beside the reading: a few sentences at your level, mostly from the book you are in, with at most a word or two you do not know, weighted towards weak or rusty skills, your focus list and words due for review |
-| Drill | One construction, a confusable pair mixed together, or a word, easiest first, after a short explainer. Also an eight-question forms warm-up |
-| Review | Sentences you missed, and a fresh sentence for every word that is due |
-| Words | Every word you looked up, marked or got wrong, with when it is next due |
-| Compose | The model writes new practice sentences on a subject you choose |
-| Progress | Level, vocabulary coverage, the week in review and the state of each skill |
+| Practise | Everything that supports the reading, each with a line saying what it is. **Translate**: a few sentences at your level, mostly from the book you are in. **Review**: sentences you missed and a fresh sentence for every word that is due, with the number due shown beside Practise. **Drill**: one construction, or a confusable pair mixed together, easiest first, after a short explainer; also an eight-question forms warm-up. **Write Latin**: a short English sentence to put into Latin, graded for any correct Latin (or compared with the Vulgate when there is no model). **Sentences written for you**: the model writes new practice sentences on a subject you choose. Focus and avoid lists sit at the bottom, apart from the things that start a session |
+| Words | Every word you looked up, marked or got wrong, with when it is next due; drill any word |
+| Grammar | A reference: tables of forms (nouns, adjectives, pronouns, sum and the four conjugations), and every construction the tutor tracks, each with its explanation and an example from the text that can be drilled |
+| Progress | Level, the last twelve weeks, chapters and books read, the next milestones, and the state of each skill |
 | Tutor | A Latin specialist you can ask from any screen. It sees the sentence you are on and your record, answers from numbered treebank passages you can open, and gives only hints while you are still translating |
-| Settings | Typed or quick answers, session length, sources (books and chapters), erase progress |
+| Settings | Typed or quick answers, session length, how the Latin is set (typeface, size, punctuation, long vowels on dictionary forms, reading aloud), a daily reminder, sources (books and chapters), the placement check, erase progress |
+
+Any step of today's plan can be started from its row, and a message that tells you to go somewhere has a button that goes there.
 
 In a sentence:
 
@@ -125,12 +126,16 @@ In a sentence:
 
 - *Level*: a number from 0 to 100 on the same percentile scale as sentence difficulty, moved after each counted attempt by how the result compared with expectation.
 - *Reading first*: the daily plan is a set number of passages (two by default) and a short translation check (five sentences by default); both are settings. A beginner's passages are four sentences long. Without the model there are no questions to answer, so after you mark what you followed one of those sentences is picked for you to translate as a check.
-- *Starting point*: everyone starts at the bottom of A1 with the shortest, commonest sentences; there is no placement test. The level moves quickly for the first thirty sentences. "Start again from A1" in Settings returns there and keeps the history.
+- *Starting point*: everyone starts at the bottom of A1 with the shortest, commonest sentences, and nobody has to choose a level. A new learner is asked once whether they have Latin already: they can pick one of four starting points, or take a placement check of six sentences that get harder or easier according to how each was read, which sets the level and records nothing else. The check can be taken again from Settings. The level moves quickly for the first thirty sentences. "Start again from A1" returns to the bottom and keeps the history.
 - *Reading level*: a CEFR-style band (Pre-A1 to B2) for reading the Vulgate New Testament. A band is reached only when the level, the share of running vocabulary known, and the grammar that band depends on all support it; the Progress page lists what is missing for the next one. CEFR is not officially defined for Latin, and this text cannot show more than B2.
 - *Skills*: each keeps weighted success and failure evidence and shows as untested, weak, shaky, strong or rusty, with a cautious 0 to 100 score that fades when a skill goes unpractised. A graded answer credits or blames each skill by name. A self-rated miss is shared among the sentence's skills by how likely each was the cause (weaker and harder ones take more), and half of it goes to vocabulary when unknown words were involved. Self-rating also moves the level less than a graded answer.
 - *Vocabulary*: a word counts as known if it is a name, is among the commonest words for your level, or you have translated sentences containing it correctly three times. Looking a word up, marking it or getting it wrong makes it unknown again and puts it on the review schedule.
 - *Review schedule*: words and sentences are scheduled with FSRS (the algorithm Anki uses, via the `rs-fsrs` crate, default parameters). A due word is guaranteed a sentence: review picks one that contains it, is otherwise readable and has not been seen lately.
 - *Repeated errors*: the skill missed most often in the last seven days becomes the suggested drill.
+
+**Punctuation, long vowels and reading aloud.** The treebank has no punctuation. When a sentence is loaded, marks are worked out from its syntax (`src/punct.rs`): commas round a person addressed and round adverbial and relative clauses, a question mark after a question with a question word, a colon after a verb of saying with nothing said yet, otherwise a full stop. A yes-or-no question with no question word keeps its full stop. The text itself is never changed, and the marks can be turned off. Dictionary forms carry long-vowel marks from the Collatinus word list, choosing between homonyms by part of speech; the running text is not marked, and a few of the list's own marks are debatable. Reading aloud uses the device's speech synthesis with an Italian voice, which gives the ecclesiastical pronunciation.
+
+**Reminders.** A learner can ask for an email at an hour of their choosing. `POST /api/reminders/run`, called hourly by `.github/workflows/reminders.yml` with a shared secret, sends one to each learner whose hour it is, who has not opened the app that day and still has something on the plan. Mail goes through Resend (`RESEND_API_KEY`, `REMINDER_FROM`, `REMINDER_SECRET`, `SITE_URL`); without those the setting says so, and a calendar file with a daily event is offered instead. The address is always the one signed in with.
 
 **Grading.** One API call per answer with structured output: a score, a result for each skill the sentence exercises, errors with the indices of the Latin words involved, missed vocabulary and short feedback. If the call fails you can rate the attempt yourself, so nothing is lost.
 

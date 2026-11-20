@@ -7,6 +7,10 @@ export type Phase =
 export interface WordView {
   form: string;
   glue: boolean;
+  /** The punctuation a modern edition puts after this word ("" for none). */
+  after?: string;
+  /** The dictionary form with its long vowels marked ("" when not known). */
+  long?: string | null;
   gloss: string | null;
   lemma: string | null;
   parse: string | null;
@@ -23,9 +27,19 @@ export interface ExerciseView {
   context: string | null;
   difficulty: number;
   words: WordView[];
+  /** When writing Latin: the English to put into Latin. */
+  prompt: string | null;
+  /** When writing Latin, once asked for: the dictionary forms the sentence needs. */
+  bank: { lemma: string; long: string; gloss: string }[] | null;
   reference: string | null;
   skills: string[] | null;
   new_words: number;
+}
+
+/** Where a message points, when it tells the learner to go somewhere. */
+export interface NoticeLink {
+  label: string;
+  href: string;
 }
 
 export interface GradeError {
@@ -75,6 +89,8 @@ export interface StepView {
 }
 
 export interface SummaryView {
+  /** True for the placement check, whose result is a starting level and nothing else. */
+  placed: boolean;
   average: number;
   scores: number[];
   start_level: number;
@@ -127,9 +143,14 @@ export interface TutorView {
   session: SessionView | null;
   passage: PassageView | null;
   notice: string | null;
+  notice_link: NoticeLink | null;
   composing: boolean;
   ai: boolean;
   answer_mode: "typed" | "quick";
+  /** How much is waiting for review. */
+  due: number;
+  /** First-time explanations already read. */
+  seen: string[];
 }
 
 /** A CEFR-style estimate of reading level for the Vulgate New Testament. */
@@ -164,13 +185,17 @@ export interface TodayView {
   coverage: { known: number; total: number; of_text: number; shown: number; shown_of_text: number };
   active: { kind: "session" | "passage"; label: string; done?: number; target?: number } | null;
   notice: string | null;
+  notice_link: NoticeLink | null;
   ai: boolean;
+  /** True for a learner who has done nothing yet and has not been asked where to start. */
+  welcome: boolean;
+  placements: { title: string; detail: string; level: number }[];
 }
 
 export interface WordsView {
   now: number;
   due: number;
-  words: { lemma: string; gloss: string; due: number; ivl: number; lapses: number; last_ts: number }[];
+  words: { lemma: string; long: string; gloss: string; due: number; ivl: number; lapses: number; last_ts: number }[];
 }
 
 export type Status = "untested" | "weak" | "shaky" | "rusty" | "strong";
@@ -227,7 +252,33 @@ export interface BooksView {
   books: BookRow[];
 }
 
+export interface Milestone {
+  kind: "passages" | "chapters" | "books" | "sentences" | "words" | "streak" | "level";
+  title: string;
+  goal: number;
+  have: number;
+  done: boolean;
+}
+
+export interface GrammarView {
+  skills: (Pick<SkillRow, "id" | "name" | "group" | "tagged" | "status"> & {
+    card: string;
+    count: number;
+    example: { citation: string; translation: string; words: WordView[] } | null;
+  })[];
+  contrasts: { id: string; name: string; card: string; a: string; b: string }[];
+}
+
 export interface ProgressView {
+  streak: number;
+  best_streak: number;
+  /** The last twelve weeks, oldest first. */
+  weeks: { sentences: number; passages: number }[];
+  /** One entry for each day the app was opened: words shown and level on that day. */
+  history: { day: number; words: number; level: number }[];
+  today: number;
+  reading: { passages: number; chapters: number; chapters_total: number; finished: string[]; sentences: number };
+  milestones: Milestone[];
   level: number;
   level_label: string;
   cefr: Cefr;
@@ -261,13 +312,17 @@ export interface SettingsView {
   cefr: Cefr;
   /** How the Latin is set, as last saved to the account; null if never chosen. */
   reading: import("@/lib/reading").ReadingPrefs | null;
+  /** The daily reminder by email. `available` is false when the server has no mail service. */
+  reminder: { on: boolean; hour: number; email: string; available: boolean };
   ai: boolean;
   focus: string[];
   avoid: string[];
 }
 
 export type Action =
-  | { type: "step" | "practise" | "review" | "warmup" | "recommended" | "reread" }
+  | { type: "practise" | "review" | "warmup" | "recommended" | "reread" | "placement" | "write" | "word_bank" }
+  | { type: "step"; index?: number }
+  | { type: "seen"; guide: "reading" | "sentence" | "write" }
   | { type: "drill"; skill: string }
   | { type: "contrast"; id: string }
   | { type: "word"; text: string }

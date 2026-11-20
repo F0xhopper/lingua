@@ -108,6 +108,8 @@ Any step of today's plan can be started from its row, and a message that tells y
 In a sentence:
 
 - Tap a word for its meaning or its parse. Each costs a little score. A meaning also stores the word for review; a parse is help with the form and does not. **Not sure** stores it with no cost and without showing it.
+- A sentence too slight to translate by itself is set together with its neighbours in the same verse. The treebank cuts verses very small, so three words that give the reason for what was just said (*quadriduanus enim est*) come with what was said (*Domine, iam fetet*). A sentence of fewer than five words with nothing to be joined to is not set in practice at all.
+- A word that is new to you comes with its meaning, under the sentence, at no cost. It is stored to come back in a later sentence. A word met only once or twice in the whole New Testament is always given and never stored: it is not worth a place in review.
 - The first time a sentence brings a construction you have not met, a short explanation comes before it (at most two in a session, each construction once; it can be turned off in Settings).
 - **Typed** mode has your translation graded, with errors tied to the exact Latin words. **Quick** mode is read, reveal, rate yourself, and tap the words you did not know.
 - After a miss you translate the part you got wrong once more before moving on.

@@ -37,6 +37,8 @@ export interface ExerciseView {
   reference: string | null;
   skills: string[] | null;
   new_words: number;
+  /** New words whose meanings come with the sentence, at no cost. */
+  given: { lemma: string; long: string; gloss: string }[];
 }
 
 /** Where a message points, when it tells the learner to go somewhere. */

@@ -118,6 +118,9 @@ pub struct Session {
     pub fixes_done: bool,
     pub learned: Vec<String>,
     pub new_words: Vec<String>,
+    /// The new words whose meanings are shown with the sentence, at no cost.
+    #[serde(default)]
+    pub given: Vec<String>,
     /// Words put into the review schedule during this session.
     pub stored: Vec<String>,
     /// When the current wait for the model began (grading, or a question).
@@ -568,6 +571,7 @@ impl<'a> Engine<'a> {
             fixes_done: false,
             learned: Vec::new(),
             new_words: Vec::new(),
+            given: Vec::new(),
             stored: Vec::new(),
             waiting_since: 0,
             place: None,
@@ -732,15 +736,24 @@ impl<'a> Engine<'a> {
         let Some((source, id)) = next else {
             return self.enter_summary(st);
         };
-        match self.store.load(source, id) {
-            Ok(ex) => {
+        // A sentence set on its own is joined with its neighbours where it is too slight to
+        // stand alone. One read in its place in a book or a passage is left as it is, and so
+        // is one being put into Latin.
+        let joined = source == Source::Vulgate && !matches!(s.mode.as_str(), "placement" | "write" | "passage" | "readthrough");
+        let loaded = if joined { self.store.load_unit(id) } else { self.store.load(source, id).map(|ex| (ex, vec![id])) };
+        match loaded {
+            Ok((ex, ids)) => {
                 if source == Source::Vulgate {
-                    s.seen.push(id);
+                    // None of the sentences in it comes round again by itself in this session.
+                    s.seen.extend(ids);
                 }
                 let lemmas: Vec<String> = ex.words.iter().map(|w| w.lemma.clone()).collect();
                 // Words are only flagged as new where the Latin is in front of the learner to read.
                 let flag = source == Source::Vulgate && !matches!(s.mode.as_str(), "placement" | "write");
                 s.new_words = if flag { select::unknown_words(self.store, &lemmas) } else { Vec::new() };
+                // A word never met before is given its meaning with the sentence. One already
+                // in review is not: recalling it is the review.
+                s.given = s.new_words.iter().filter(|l| ex.words.iter().any(|w| &w.lemma == *l && !w.gloss.is_empty()) && !self.store.tracked(l)).cloned().collect();
                 let spot = s.contrast.as_deref().and_then(learner::contrast).map(|c| {
                     let has_a = ex.skills.iter().any(|k| k == c.a);
                     Probe {
@@ -809,6 +822,7 @@ impl<'a> Engine<'a> {
                 s.ex = Some(ex);
                 reset_for_exercise(s, false);
                 s.new_words.clear();
+                s.given.clear();
                 s.probe = Some(p);
                 s.phase = Phase::Probe;
                 return;
@@ -1001,9 +1015,18 @@ impl<'a> Engine<'a> {
         self.finish_attempt(st, out, "{\"gave_up\":true}");
     }
 
-    fn finish_attempt(&self, st: &mut State, out: Outcome, detail: &str) {
+    fn finish_attempt(&self, st: &mut State, mut out: Outcome, detail: &str) {
         let Some(s) = st.session.as_mut() else { return };
         let Some(ex) = s.ex.clone() else { return };
+        // A word whose meaning was given with the sentence was not shown to be known. It
+        // costs nothing, and it comes back for review like any other new word.
+        if !out.retry {
+            for l in given_lemmas(s) {
+                if !out.missed.contains(&l) {
+                    out.missed.push(l);
+                }
+            }
+        }
         match learner::apply(self.store, &ex, &s.mode, &s.answer, detail, &out) {
             Ok(a) => {
                 for w in &a.learned {
@@ -1016,7 +1039,7 @@ impl<'a> Engine<'a> {
             Err(e) => s.error = Some(format!("Could not save this attempt: {e}")),
         }
         for w in &out.missed {
-            if !s.stored.contains(w) {
+            if !s.stored.contains(w) && !self.store.rare(w) {
                 s.stored.push(w.clone());
             }
         }
@@ -1466,7 +1489,7 @@ impl<'a> Engine<'a> {
                     let marked: BTreeSet<usize> = s.glossed.iter().chain(s.unsure.iter()).copied().collect();
                     for l in lemmas_at(s.ex.as_ref(), &marked) {
                         let _ = learner::lapse_lemma(self.store, &l);
-                        if !s.stored.contains(&l) {
+                        if !s.stored.contains(&l) && !self.store.rare(&l) {
                             s.stored.push(l);
                         }
                     }
@@ -1807,6 +1830,8 @@ impl<'a> Engine<'a> {
         let open = matches!(s.phase, Phase::SelfGrade | Phase::Feedback | Phase::AskWaiting);
         let write = s.mode == "write";
         let known = &s.new_words;
+        // The meanings of new words are given with the sentence, as a reader's margin gives them.
+        let given = given_lemmas(s);
         let exercise = s.ex.as_ref().filter(|_| s.phase != Phase::Card && s.phase != Phase::Summary).map(|ex| {
             let words: Vec<Value> = ex
                 .words
@@ -1815,7 +1840,7 @@ impl<'a> Engine<'a> {
                 // When writing Latin, the Latin is the answer: it stays back until it is earned.
                 .filter(|_| !write || open)
                 .map(|(i, w)| {
-                    let g = open || s.glossed.contains(&i);
+                    let g = open || s.glossed.contains(&i) || given.contains(&w.lemma);
                     let p = open || s.parsed.contains(&i);
                     json!({
                         "form": w.form,
@@ -1861,6 +1886,7 @@ impl<'a> Engine<'a> {
                 "reference": open.then(|| ex.reference.clone()),
                 "skills": open.then(|| ex.skills.iter().map(|k| skills::skill_name(k).to_string()).collect::<Vec<_>>()),
                 "new_words": s.new_words.len(),
+                "given": given.iter().filter_map(|l| ex.words.iter().find(|w| &w.lemma == l)).map(|w| json!({"lemma": w.lemma, "long": w.long, "gloss": w.gloss})).collect::<Vec<_>>(),
             })
         });
         let probe = s.probe.as_ref().map(|p| {
@@ -2475,6 +2501,11 @@ fn lemmas_at(ex: Option<&Exercise>, idx: &BTreeSet<usize>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The words in the sentence whose meanings are given with it.
+fn given_lemmas(s: &Session) -> Vec<String> {
+    if s.ex.is_none() { Vec::new() } else { s.given.clone() }
 }
 
 fn reset_for_exercise(s: &mut Session, retry: bool) {

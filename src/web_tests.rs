@@ -183,13 +183,14 @@ fn answers_stay_hidden_until_the_learner_has_committed() {
     assert!(ex["reference"].is_null(), "no translation before an answer");
     assert!(ex["skills"].is_null());
     for w in ex["words"].as_array().unwrap() {
-        assert!(w["gloss"].is_null() && w["parse"].is_null() && w["lemma"].is_null());
+        // Only a word that is new to the learner comes with its meaning.
+        assert!(w["parse"].is_null() && (w["new"] == true || (w["gloss"].is_null() && w["lemma"].is_null())));
     }
     // Looking a word up shows that word only.
     let (_, v) = act(&s, r, Action::Gloss { word: 0 });
     let words = v["session"]["exercise"]["words"].as_array().unwrap();
     assert!(words[0]["gloss"].is_string() && words[0]["parse"].is_null());
-    assert!(words.iter().skip(1).all(|w| w["gloss"].is_null()));
+    assert!(words.iter().skip(1).all(|w| w["gloss"].is_null() || w["new"] == true));
     let (_, v) = act(&s, r, Action::Parse { word: 0 });
     assert!(v["session"]["exercise"]["words"][0]["parse"].is_string());
     // Without the model, an answer leads to self-rating, where everything is shown.
@@ -242,7 +243,7 @@ fn looked_up_tapped_and_unsure_words_are_all_stored_for_review() {
     let (_, v) = act(&s, r, Action::Unsure { word: 1 });
     assert_eq!(v["session"]["exercise"]["words"][1]["unsure"], true);
     // Marking a word unsure does not reveal it.
-    assert!(v["session"]["exercise"]["words"][1]["gloss"].is_null());
+    assert!(v["session"]["exercise"]["words"][1]["gloss"].is_null() || v["session"]["exercise"]["words"][1]["new"] == true);
     let (_, v) = act(&s, r, Action::Reveal);
     let lemma = |i: usize| v["session"]["exercise"]["words"][i]["lemma"].as_str().unwrap().to_string();
     let (a, b, c) = (lemma(0), lemma(1), lemma(n - 1));
@@ -685,7 +686,8 @@ fn settings_are_clamped_and_progress_reports_the_week() {
     assert_eq!(p["attempts"], 1);
     assert_eq!(p["week"]["sentences"], 1);
     assert_eq!(p["week"]["days"], 1);
-    assert_eq!(p["week"]["words_stored"], 1);
+    // The word marked as missed, and any new word that came with its meaning.
+    assert!(p["week"]["words_stored"].as_i64().unwrap() >= 1);
     assert_eq!(p["recent_scores"].as_array().unwrap().len(), 1);
     assert!(p["coverage"]["of_text"].as_f64().unwrap() > 0.3);
     assert_eq!(p["skills"].as_array().unwrap().len(), crate::skills::SKILLS.len());
@@ -1100,7 +1102,8 @@ fn the_tutor_gives_hints_not_answers_while_a_sentence_is_being_translated() {
     act(&s, r, Action::Practise);
     let st = State::load(&s);
     let ex = st.session.as_ref().unwrap().ex.clone().unwrap();
-    let word = ex.words[0].clone();
+    // A longer word, so that it is not also the name of a construction (ut, cum).
+    let word = ex.words.iter().find(|w| w.form.len() >= 5).unwrap_or(&ex.words[0]).clone();
     let p = tutor::prepare(&s, &st, &format!("what does {} mean?", word.form));
     let e = evidence(&p);
     assert!(e.contains("STILL WORKING"));
@@ -2217,11 +2220,14 @@ fn a_parse_stores_nothing_and_new_words_are_glossed_before_a_passage() {
     // In a sentence a parse costs what a meaning costs, and again stores nothing.
     act(&s, r, Action::Practise);
     let (_, v) = act(&s, r, Action::Parse { word: 0 });
-    assert!(v["session"]["exercise"]["words"][0]["parse"].is_string() && v["session"]["exercise"]["words"][0]["gloss"].is_null());
-    assert_eq!(v["session"]["exercise"]["words"][0]["glossed"], false);
+    let w = &v["session"]["exercise"]["words"][0];
+    assert!(w["parse"].is_string() && (w["gloss"].is_null() || w["new"] == true));
+    assert_eq!(w["glossed"], false);
+    let looked_up = s.tracked_words().into_iter().map(|w| w.lemma).collect::<Vec<_>>();
+    let given = v["session"]["exercise"]["given"].as_array().unwrap().iter().map(|g| g["lemma"].as_str().unwrap().to_string()).filter(|l| !s.rare(l) && !looked_up.contains(l)).count() as i64;
     act(&s, r, Action::Reveal);
     act(&s, r, Action::Rate { rating: 4, missed: vec![] });
-    assert_eq!(s.lemmas_tracked(), 1, "only the word looked up in the passage");
+    assert_eq!(s.lemmas_tracked(), 1 + given, "the word looked up in the passage, and new words that came with their meanings");
     let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 AND mode='adaptive' ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
     assert!((score - 0.95).abs() < 1e-9, "{score}");
 }
@@ -2338,4 +2344,62 @@ fn correction_matching_is_lenient_but_not_blind() {
     assert!(close_enough("he was saying", "was saying"));
     assert!(!close_enough("who heard him", "when they heard this"));
     assert!(!close_enough("he said", "he will come and destroy"));
+}
+
+#[test]
+fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_meanings() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let id = |citation: &str, nth: i64| -> i64 { s.corpus.query_row("SELECT id FROM sentences WHERE citation=?1 ORDER BY id LIMIT 1 OFFSET ?2", rusqlite::params![citation, nth], |r| r.get(0)).unwrap() };
+
+    // Three words that give the reason for what was just said are set with what was said.
+    let (unit, ids) = s.load_unit(id("John 11:39", 2)).unwrap();
+    assert!(unit.text.ends_with("Domine iam fetet quadriduanus enim est"), "{}", unit.text);
+    assert_eq!(unit.id, id("John 11:39", 2), "it is still the sentence that was chosen");
+    assert!(ids.len() >= 2 && ids.contains(&unit.id));
+    assert_eq!(unit.words.len() as i64, ids.iter().map(|i| s.corpus.query_row("SELECT n_tokens FROM sentences WHERE id=?1", [i], |r| r.get::<_, i64>(0)).unwrap()).sum::<i64>());
+    assert!(unit.after.is_empty());
+    assert!(!unit.before.iter().any(|b| b == "Domine iam fetet"), "what is joined is not also shown around it");
+    // A sentence long enough to stand alone is left alone, and so is one read in its place.
+    let (alone, ids) = s.load_unit(id("John 11:39", 0)).unwrap();
+    assert_eq!((alone.text.as_str(), ids.len()), ("dicit ei Martha soror eius qui mortuus fuerat", 1));
+    assert_eq!(s.load(Source::Vulgate, id("John 11:39", 2)).unwrap().text, "quadriduanus enim est");
+    // Nothing joined is ever out of all proportion.
+    for sid in s.corpus.prepare("SELECT id FROM sentences WHERE n_tokens < 6 ORDER BY random() LIMIT 200").unwrap().query_map([], |r| r.get::<_, i64>(0)).unwrap().flatten() {
+        let (unit, ids) = s.load_unit(sid).unwrap();
+        assert!(unit.words.len() <= 26 && ids.windows(2).all(|w| w[1] == w[0] + 1), "{}", unit.text);
+    }
+
+    // Practice never sets a scrap that has nothing to be joined to.
+    for _ in 0..40 {
+        let sid = crate::select::pick_adaptive(&s, &[]).unwrap();
+        let (unit, ids) = s.load_unit(sid).unwrap();
+        assert!(unit.words.len() >= 5 || ids.len() > 1 || !unit.before.is_empty() || !unit.after.is_empty(), "{}", unit.text);
+    }
+
+    // A word met once in the whole text is never put into review; an ordinary new one is.
+    assert!(s.rare("quadriduanus") && !s.rare("lapis") && !s.rare("Martha"));
+    crate::learner::lapse_lemma(&s, "quadriduanus").unwrap();
+    assert_eq!(s.lemmas_tracked(), 0);
+
+    // A new word comes with its meaning, at no cost, and is stored to come back.
+    let mut found = None;
+    for _ in 0..30 {
+        let (_, v) = act(&s, r, Action::Practise);
+        let given: Vec<String> = v["session"]["exercise"]["given"].as_array().unwrap().iter().map(|g| g["lemma"].as_str().unwrap().to_string()).collect();
+        if let Some(l) = given.iter().find(|l| !s.rare(l)) {
+            assert!(v["session"]["exercise"]["given"][0]["gloss"].as_str().is_some_and(|g| !g.is_empty()));
+            let w = v["session"]["exercise"]["words"].as_array().unwrap().iter().find(|w| w["lemma"] == l.as_str()).expect("its meaning is open in the sentence");
+            assert!(w["gloss"].is_string() && w["glossed"] == false);
+            found = Some(l.clone());
+            break;
+        }
+        act(&s, r, Action::Close);
+    }
+    let lemma = found.expect("a sentence with a new word");
+    act(&s, r, Action::Reveal);
+    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
+    assert!((score - 1.0).abs() < 1e-9, "a meaning that was given costs nothing: {score}");
+    assert!(s.tracked(&lemma), "and the word is stored for review");
+    assert_eq!(s.scalar("SELECT ok FROM vocab WHERE user_id=?1 AND lemma=?2", vals![lemma.clone()]), 0, "it was not shown to be known");
 }

@@ -68,16 +68,18 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
 
   // Nothing is given away until asked for.
   await expect(page.getByText("Douay-Rheims")).toHaveCount(0);
-  await words.first().click();
+  // A word that is new comes with its meaning already; any other is closed until asked for.
+  const closed = page.locator('p.latin .word:not([data-given="true"])');
+  await closed.first().click();
   await page.getByRole("button", { name: "Meaning" }).click();
   await expect(page.locator(".inset").getByText("—")).toBeVisible();
-  await expect(words.first()).toHaveAttribute("data-glossed", "true");
+  await expect(closed.first()).toHaveAttribute("data-glossed", "true");
   await page.getByRole("button", { name: "Parse" }).click();
   await expect(page.getByRole("button", { name: "Parse" })).toHaveCount(0);
-  if ((await words.count()) > 1) {
-    await words.nth(1).click();
+  if ((await closed.count()) > 1) {
+    await closed.nth(1).click();
     await page.getByRole("button", { name: "Not sure" }).click();
-    await expect(words.nth(1)).toHaveAttribute("data-unsure", "true");
+    await expect(closed.nth(1)).toHaveAttribute("data-unsure", "true");
   }
 
   // With no model on the server, a typed answer is compared with the reference and self-rated.
@@ -837,6 +839,16 @@ test("new words are glossed before a passage, reading on has no questions, and a
 
   // In practice, the first construction a beginner meets is explained before its sentence.
   await practise(page);
+  // A sentence of nothing but the plainest grammar brings no explanation: pass over those.
+  const card = page.getByText("New in the next sentence");
+  const shown = async () => ((await page.locator("p.latin").count()) > 0 ? ((await page.locator("p.latin").first().textContent()) ?? "") : "");
+  for (let i = 0; i < 4; i++) {
+    await expect(card.or(page.locator("p.latin .word").first())).toBeVisible();
+    if (await card.isVisible()) break;
+    const latin = await shown();
+    await page.getByRole("button", { name: "Skip" }).click();
+    await expect(async () => expect(await shown()).not.toBe(latin)).toPass();
+  }
   await expect(page.getByText("New in the next sentence")).toBeVisible();
   await expect(page.locator("p.latin")).toHaveCount(0);
   await page.getByRole("button", { name: "Show the sentence" }).click();

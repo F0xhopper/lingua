@@ -406,6 +406,11 @@ fn save_lemma_sched(store: &Store, lemma: &str, s: &Sched) -> Result<()> {
 
 /// A word was looked up, marked as unsure or missed: it is no longer known and comes back for review tomorrow.
 pub fn lapse_lemma(store: &Store, lemma: &str) -> Result<()> {
+    // A word met once or twice in the whole text is not worth reviewing: it is glossed
+    // wherever it turns up instead.
+    if store.rare(lemma) {
+        return Ok(());
+    }
     let now = paths::now();
     let prev = lemma_sched(store, lemma);
     let mut next = schedule(prev.as_ref(), Rating::Again, now);

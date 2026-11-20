@@ -86,6 +86,21 @@ pub struct Exercise {
     pub after: Vec<String>,
 }
 
+/// A sentence set for translation on its own has at least this many words, where its verse
+/// has more to give, and a joined one no more than `UNIT_MAX`.
+pub const UNIT_MIN: i64 = 6;
+const UNIT_MAX: i64 = 26;
+/// How much harder than the chosen sentence a neighbour may be and still be joined to it.
+const UNIT_HARDER: f64 = 10.0;
+/// Below this level a joined sentence is kept to `BEGINNER_MAX` words and `BEGINNER_REACH` in difficulty.
+const BEGINNER: f64 = 15.0;
+const BEGINNER_MAX: i64 = 8;
+const BEGINNER_REACH: f64 = 18.0;
+/// Words that tie a sentence to the one before: it gives that one's reason or its consequence.
+const LEANING: [&str; 6] = ["enim", "nam", "namque", "ergo", "igitur", "itaque"];
+/// A word met this many times or fewer in the whole text is rare.
+const RARE_FREQ: f64 = 2.0;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Book {
     pub id: i64,
@@ -570,6 +585,102 @@ impl Store {
         }
         drop(st);
         Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id, before, after })
+    }
+
+    /// The sentence as it is set for translation on its own. The treebank cuts a verse into
+    /// very small pieces, and three words that lean on what was just said ("quadriduanus enim
+    /// est") are not a thought to translate. A short sentence, or one that gives the reason
+    /// for the one before, is joined with its neighbours in the same verse. Returns the
+    /// exercise and the sentences it is made of.
+    pub fn load_unit(&self, id: i64) -> Result<(Exercise, Vec<i64>)> {
+        let ids = self.unit_ids(id);
+        if ids.len() < 2 {
+            return Ok((self.load_vulgate(id)?, vec![id]));
+        }
+        let mut parts = ids.iter().map(|i| self.load_vulgate(*i)).collect::<Result<Vec<_>>>()?;
+        let last = parts.pop().expect("a unit has parts");
+        let mut unit = parts.remove(0);
+        // The unit keeps the chosen sentence's identity: attempts and reviews are of that one.
+        unit.id = id;
+        for part in parts.into_iter().chain([last]) {
+            unit.text = format!("{} {}", unit.text, part.text);
+            unit.words.extend(part.words);
+            for k in part.skills {
+                if !unit.skills.contains(&k) {
+                    unit.skills.push(k);
+                }
+            }
+            unit.difficulty = unit.difficulty.max(part.difficulty);
+            unit.after = part.after;
+        }
+        Ok((unit, ids))
+    }
+
+    /// Which sentences of a verse are set together with this one, in order.
+    fn unit_ids(&self, id: i64) -> Vec<i64> {
+        let alone = vec![id];
+        let Ok((book_id, chapter, reference)) = self.corpus.query_row("SELECT book_id, chapter, reference FROM sentences WHERE id=?1", params![id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        }) else {
+            return alone;
+        };
+        if reference.is_empty() {
+            return alone;
+        }
+        let mut verse: Vec<(i64, i64, f64)> = Vec::new();
+        if let Ok(mut st) = self.corpus.prepare("SELECT id, n_tokens, difficulty FROM sentences WHERE id BETWEEN ?1 AND ?2 AND book_id=?3 AND chapter=?4 AND reference=?5 ORDER BY id") {
+            if let Ok(rows) = st.query_map(params![id - 12, id + 12, book_id, chapter, reference], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))) {
+                verse.extend(rows.flatten());
+            }
+        }
+        let Some(at) = verse.iter().position(|v| v.0 == id) else { return alone };
+        // A sentence that opens with "for" or "therefore" answers the one before it.
+        let leans = self
+            .corpus
+            .prepare("SELECT lemma FROM tokens WHERE sentence_id=?1 ORDER BY idx LIMIT 3")
+            .and_then(|mut st| st.query_map(params![id], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().any(|l| LEANING.contains(&l.as_str()))))
+            .unwrap_or(false);
+        let (mut lo, mut hi, mut total) = (at, at, verse[at].1);
+        // A neighbour much harder than the sentence chosen would make the whole too hard for
+        // the learner it was chosen for. One that answers the sentence before is given more room.
+        let ability = self.ability().unwrap_or(crate::learner::START_LEVEL);
+        let reach = (verse[at].2 + if leans { 2.0 * UNIT_HARDER } else { UNIT_HARDER }).max(ability - 8.0);
+        // At the very start everything stays short and easy, joined or not.
+        let (reach, most) = if ability < BEGINNER { (reach.min(BEGINNER_REACH), BEGINNER_MAX) } else { (reach, UNIT_MAX) };
+        let fits = |total: i64, other: usize| total + verse[other].1 <= most && verse[other].2 <= reach;
+        // Only sentences next to each other in the text are joined.
+        let prev = |lo: usize| (lo > 0 && verse[lo - 1].0 == verse[lo].0 - 1).then(|| lo - 1);
+        let next = |hi: usize| (hi + 1 < verse.len() && verse[hi + 1].0 == verse[hi].0 + 1).then(|| hi + 1);
+        if leans {
+            if let Some(p) = prev(lo).filter(|p| fits(total, *p)) {
+                total += verse[p].1;
+                lo = p;
+            }
+        }
+        while total < UNIT_MIN {
+            if let Some(p) = prev(lo).filter(|p| fits(total, *p)) {
+                total += verse[p].1;
+                lo = p;
+            } else if let Some(n) = next(hi).filter(|n| fits(total, *n)) {
+                total += verse[n].1;
+                hi = n;
+            } else {
+                break;
+            }
+        }
+        verse[lo..=hi].iter().map(|v| v.0).collect()
+    }
+
+    /// True for a word already in the review schedule.
+    pub fn tracked(&self, lemma: &str) -> bool {
+        self.scalar("SELECT COUNT(*) FROM lemma_state WHERE user_id=?1 AND lemma=?2", vals![lemma]) > 0
+    }
+
+    /// True for a word met only once or twice in the whole text. Such a word is not worth
+    /// a place in the review schedule: its meaning is simply given wherever it turns up.
+    pub fn rare(&self, lemma: &str) -> bool {
+        self.load_lemmas();
+        self.lemmas.borrow().as_ref().and_then(|all| all.iter().find(|l| l.lemma == lemma).map(|l| l.freq <= RARE_FREQ && l.pos != "Ne" && l.pos != "F-")).unwrap_or(false)
     }
 
     fn load_generated(&self, id: i64) -> Result<Exercise> {

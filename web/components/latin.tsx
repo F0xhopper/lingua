@@ -111,7 +111,7 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
               }}
             >
               {/* A sentence begins with a capital, as printed editions have it. */}
-              {marks && i === 0 ? word.form.charAt(0).toUpperCase() + word.form.slice(1) : word.form}
+              {marks && (i === 0 || /[.?!]$/.test(words[i - 1].after ?? "")) ? word.form.charAt(0).toUpperCase() + word.form.slice(1) : word.form}
             </span>
             {marks && word.after}
             {word.glue ? "" : " "}

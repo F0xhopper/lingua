@@ -17,6 +17,10 @@ fn not_recent(store: &Store) -> String {
     }
 }
 
+/// A sentence fit to be translated on its own: five words at least, or one with the rest of
+/// its verse beside it to be joined to. Three words cut out of a conversation are not.
+const STANDS_ALONE: &str = "(s.n_tokens >= 5 OR EXISTS (SELECT 1 FROM sentences o WHERE o.id IN (s.id - 1, s.id + 1) AND o.book_id = s.book_id AND o.chapter = s.chapter AND o.reference = s.reference AND o.reference != ''))";
+
 struct Cand {
     id: i64,
     difficulty: f64,
@@ -107,7 +111,7 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
     let mut cands = Vec::new();
     let recent = not_recent(store);
     while span <= 110.0 {
-        cands = candidates(store, &format!("{scope} AND {recent}"), target - span, target + span, 250);
+        cands = candidates(store, &format!("{scope} AND {recent} AND {STANDS_ALONE}"), target - span, target + span, 250);
         cands.retain(|c| !exclude.contains(&c.id));
         if cands.len() >= 8 {
             break;

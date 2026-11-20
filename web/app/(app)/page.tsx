@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo } from "react";
 import { ArrowRight, BookOpen, Check, Dumbbell, PenLine, Repeat2 } from "lucide-react";
 import { Heatmap } from "@/components/heatmap";
 import { Card, ErrorNote, Ring, Skeleton } from "@/components/ui";
 import { useHydrated } from "@/lib/hooks";
 import { greeting } from "@/lib/roman";
-import { stepTone } from "@/lib/tones";
+import { stepTone, TONE, toneVars } from "@/lib/tones";
 import { useResource, useTutor } from "@/lib/tutor";
 import type { Action, StepView, TodayView } from "@/lib/types";
 
@@ -51,7 +51,7 @@ export default function TodayPage() {
       </header>
 
       {/* The one thing to do next. */}
-      <section className="card flex flex-wrap items-center gap-5 p-6" style={{ "--tone": next ? stepTone(next.kind) : "var(--primary)" } as CSSProperties}>
+      <section className="card flex flex-wrap items-center gap-5 p-6" style={toneVars(next ? stepTone(next.kind) : TONE.practise)}>
         <Ring share={data.plan.length ? data.steps_done / data.plan.length : 0} size={84}>
           <span className="num block text-[22px] font-bold leading-none">
             {data.steps_done}/{data.plan.length}
@@ -89,7 +89,7 @@ export default function TodayPage() {
           {data.plan.map((s, i) => {
             const Icon = STEP_ICON[s.kind];
             return (
-              <li key={i} className="flex items-center gap-3.5 rounded-2xl px-3 py-2.5" aria-current={s === next ? "step" : undefined} style={{ "--tone": stepTone(s.kind) } as CSSProperties}>
+              <li key={i} className="flex items-center gap-3.5 rounded-2xl px-3 py-2.5" aria-current={s === next ? "step" : undefined} style={toneVars(stepTone(s.kind))}>
                 <span className={`tile ${s.done ? "pop" : ""}`} style={s.done ? { background: "var(--raised)", color: "var(--muted)" } : undefined}>
                   {s.done ? <Check size={17} strokeWidth={2.6} /> : <Icon size={16} strokeWidth={1.7} />}
                 </span>

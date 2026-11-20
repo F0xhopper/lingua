@@ -1,6 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
+import { applyReading, READING_DEFAULT, READING_EVENT, READING_KEY, storedReading, type ReadingPrefs } from "@/lib/reading";
 
 const never = () => () => {};
 
@@ -38,4 +39,34 @@ export function useTheme(): { theme: "dark" | "light"; toggle: () => void } {
  */
 export function reloadTo(path: string) {
   window.location.assign(path);
+}
+
+function watchReading(onChange: () => void) {
+  window.addEventListener(READING_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(READING_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+// The snapshot must be the same object until the stored value changes.
+let readingRaw: string | null | undefined;
+let readingNow: ReadingPrefs = READING_DEFAULT;
+function readingSnapshot(): ReadingPrefs {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(READING_KEY);
+  } catch {}
+  if (raw !== readingRaw) {
+    readingRaw = raw;
+    readingNow = storedReading();
+  }
+  return readingNow;
+}
+
+/** How the Latin is set on this device, and a way to change it at once. */
+export function useReading(): { reading: ReadingPrefs; setReading: (p: ReadingPrefs) => void } {
+  const reading = useSyncExternalStore(watchReading, readingSnapshot, () => READING_DEFAULT);
+  return { reading, setReading: applyReading };
 }

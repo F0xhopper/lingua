@@ -1,11 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, type CSSProperties } from "react";
+import { useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
 import { Card, ErrorNote, Meter, PageHeader, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
 import { percent } from "@/lib/format";
+import { TONE, toneVars } from "@/lib/tones";
 import { useResource, useTutor } from "@/lib/tutor";
 import type { Action, BookRow, BooksView } from "@/lib/types";
 
@@ -45,7 +46,7 @@ export default function ReadPage() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[15px] font-medium">{b.name}</span>
             {current && (
-              <span className="chip chip-solid" style={{ "--tone": "var(--sky)" } as CSSProperties}>
+              <span className="chip chip-solid" style={toneVars(TONE.read)}>
                 Reading
               </span>
             )}
@@ -61,7 +62,7 @@ export default function ReadPage() {
           </div>
           <div className="mt-2 flex max-w-[18rem] items-center gap-2" title={`Average difficulty ${b.difficulty.toFixed(0)} of 100`}>
             <span className="w-14 flex-none text-[11.5px] text-faint">{b.place ? "Read" : "Difficulty"}</span>
-            <span className="flex-1" style={{ "--tone": b.place ? "var(--sky)" : "var(--faint)" } as CSSProperties}>
+            <span className="flex-1" style={toneVars(b.place ? TONE.read : "var(--faint)")}>
               <Meter value={b.place ? share : b.difficulty / 100} />
             </span>
           </div>
@@ -107,11 +108,11 @@ export default function ReadPage() {
         Reading is the main thing. You read a few sentences in a row for their meaning, looking up what you need, and translate only what you did not follow.
       </PageHeader>
       {error && <ErrorNote message={error} retry={reload} />}
-      {!data && !error && <Skeleton />}
+      {!data && !error && <Skeleton kind="read" rows={6} />}
       {data && (
         <div className="space-y-4">
           {next && (
-            <button className="card flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-raised" onClick={() => start({ type: "read", book_id: null })} disabled={working} style={{ "--tone": "var(--sky)" } as CSSProperties}>
+            <button className="card flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-raised" onClick={() => start({ type: "read", book_id: null })} disabled={working} style={toneVars(TONE.read)}>
               <span className="min-w-0 flex-1">
                 <span className="label">{next.place ? "Carry on reading" : "Recommended for you"}</span>
                 <span className="mt-0.5 block text-[17px] font-bold">{next.name}</span>

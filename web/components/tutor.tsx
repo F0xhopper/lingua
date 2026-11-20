@@ -2,10 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, Copy, Eye, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, Copy, CornerDownLeft, Eye, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
 import { TutorMark } from "@/components/ornaments";
 import { Working } from "@/components/ui";
 import { api, ApiError, stream } from "@/lib/api";
+import { findCited, flash } from "@/lib/flash";
+import { toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { TutorChat, TutorSource, TutorTurn } from "@/lib/types";
 
@@ -40,10 +42,19 @@ function Cited({ text, sources, open, onOpen }: { text: string; sources: TutorSo
 }
 
 /** One question and its answer, set as a gloss: the answer down a ruled margin, its passages beneath. */
-function Entry({ turn, onOffer, onFeedback }: { turn: TutorTurn; onOffer: (i: number) => void; onFeedback: (helpful: boolean | null) => void }) {
-  const [open, setOpen] = useState<number | null>(null);
+function Entry({ turn, onOffer, onFeedback, onShow }: { turn: TutorTurn; onOffer: (i: number) => void; onFeedback: (helpful: boolean | null) => void; onShow: (citation: string, auto: boolean) => void }) {
+  const [open, setOpenRaw] = useState<number | null>(null);
+  const [onPage, setOnPage] = useState(false);
   const [copied, setCopied] = useState(false);
   const shown = turn.sources.find((s) => s.n === open);
+  // Opening a passage that is on the page also takes the reader to it there.
+  const setOpen = (n: number | null) => {
+    setOpenRaw(n);
+    const source = turn.sources.find((s) => s.n === n);
+    const there = source ? findCited(source.citation) !== null : false;
+    setOnPage(there);
+    if (source && there) onShow(source.citation, true);
+  };
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(turn.a);
@@ -61,7 +72,7 @@ function Entry({ turn, onOffer, onFeedback }: { turn: TutorTurn; onOffer: (i: nu
       {turn.sources.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Passages cited">
           {turn.sources.map((s) => (
-            <button key={s.n} className="chip transition-colors hover:text-fg" aria-expanded={open === s.n} onClick={() => setOpen(open === s.n ? null : s.n)} style={open === s.n ? { background: "var(--peri)", color: "var(--ink)" } : undefined}>
+            <button key={s.n} className="chip transition-colors hover:text-fg" aria-expanded={open === s.n} onClick={() => setOpen(open === s.n ? null : s.n)} style={open === s.n ? { background: "var(--vellum)", color: "var(--ink)" } : undefined}>
               <span className="num font-semibold">{s.n}</span> {s.citation}
             </button>
           ))}
@@ -73,6 +84,11 @@ function Entry({ turn, onOffer, onFeedback }: { turn: TutorTurn; onOffer: (i: nu
             {shown.latin}
           </p>
           {shown.translation ? <p className="mt-1 text-[13px] text-muted">{shown.translation}</p> : <p className="mt-1 text-[12.5px] text-faint">The translation appears once you have answered.</p>}
+          {onPage && (
+            <button className="btn btn-sm mt-2.5" onClick={() => onShow(shown.citation, false)}>
+              <CornerDownLeft size={13} /> Show in the text
+            </button>
+          )}
         </div>
       )}
 
@@ -112,6 +128,9 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
   const [chat, setChat] = useState<TutorChat | null>(null);
   const [asking, setAsking] = useState<string | null>(null);
   const [partial, setPartial] = useState("");
+  // What the tutor found for the question, shown while it reads and writes.
+  const [found, setFound] = useState<{ n: number; citation: string }[] | null>(null);
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState(draft.text);
   const [seen, setSeen] = useState(draft.n);
@@ -142,7 +161,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
   useEffect(() => {
     box.current?.focus();
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && !document.querySelector('[aria-modal="true"]')) onClose();
     };
     window.addEventListener("keydown", key);
     return () => {
@@ -160,7 +179,11 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
     if (!q || asking) return;
     setAsking(q);
     setPartial("");
+    setFound(null);
+    setSlow(false);
     setError(null);
+    // A long silence is said out loud, so it does not look stuck.
+    const patience = window.setTimeout(() => setSlow(true), 9000);
     setText("");
     const control = new AbortController();
     abort.current = control;
@@ -170,7 +193,8 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
         "/tutor/stream",
         { question: q },
         (event, data) => {
-          if (event === "delta") setPartial((p) => p + (data as { text: string }).text);
+          if (event === "status") setFound((data as { passages: { n: number; citation: string }[] }).passages ?? []);
+          else if (event === "delta") setPartial((p) => p + (data as { text: string }).text);
           else if (event === "done") {
             ended = true;
             setChat(data as TutorChat);
@@ -193,8 +217,11 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
         setText(q);
       }
     } finally {
+      window.clearTimeout(patience);
       setAsking(null);
       setPartial("");
+      setFound(null);
+      setSlow(false);
       abort.current = null;
     }
   };
@@ -222,6 +249,28 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
     }
   };
 
+  // Take the reader to a cited sentence. Where the tutor covers the page (a sheet), opening a
+  // passage does not move anything: the reader asks for it, and the sheet gets out of the way.
+  const show = (citation: string, auto: boolean) => {
+    const sheet = window.matchMedia("(max-width: 1179px)").matches;
+    if (auto && sheet) return;
+    if (sheet) onClose();
+    window.setTimeout(() => {
+      const el = findCited(citation);
+      if (el) flash(el);
+    }, sheet ? 120 : 0);
+  };
+
+  // While waiting: what stage the answer is at, in plain words.
+  const status =
+    found === null
+      ? "Looking through the text"
+      : slow
+        ? "Still working on it"
+        : found.length === 0
+          ? "Nothing in the text for this; answering from grammar"
+          : `Reading ${found.length === 1 ? "the passage" : `${found.length} passages`} and writing`;
+
   const turns = chat?.turns ?? [];
   const ctx = chat?.context;
   return (
@@ -248,7 +297,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
           <Eye size={12} /> {ctx?.label ? ctx.label : "Your record, no sentence open"}
         </span>
         {ctx?.hints_only && (
-          <span className="chip chip-solid" style={{ ["--tone" as string]: "var(--butter)" }} title="While you are still working on it, the tutor gives hints and not the answer">
+          <span className="chip chip-solid" style={toneVars("var(--clay)")} title="While you are still working on it, the tutor gives hints and not the answer">
             Hints only
           </span>
         )}
@@ -269,7 +318,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
           </div>
         )}
         {turns.map((t) => (
-          <Entry key={t.id || t.q} turn={t} onOffer={(i) => take(t, i)} onFeedback={(h) => feedback(t.id, h)} />
+          <Entry key={t.id || t.q} turn={t} onOffer={(i) => take(t, i)} onFeedback={(h) => feedback(t.id, h)} onShow={show} />
         ))}
         {asking && (
           <article>
@@ -281,9 +330,19 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
                   <span className="caret" aria-hidden />
                 </p>
               ) : (
-                <Working>Looking through the text</Working>
+                <Working>{status}</Working>
               )}
             </div>
+            {/* The passages the answer is being built from, before a word of it is written. */}
+            {found && found.length > 0 && (
+              <div className="rise mt-3 flex flex-wrap gap-1.5" aria-label="Passages found">
+                {found.map((f) => (
+                  <span key={f.n} className="chip">
+                    <span className="num font-semibold">{f.n}</span> {f.citation}
+                  </span>
+                ))}
+              </div>
+            )}
           </article>
         )}
         {error && (

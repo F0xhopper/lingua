@@ -23,7 +23,7 @@ export default function ProgressPage() {
   const { act, busy } = useTutor();
   const { data, error, reload } = useResource<ProgressView>("/progress");
   if (error) return <div className="page"><ErrorNote message={error} retry={reload} /></div>;
-  if (!data) return <div className="page page-wide"><Skeleton rows={5} /></div>;
+  if (!data) return <div className="page page-wide"><div className="skeleton mb-6 h-8 w-40" aria-hidden /><Skeleton kind="progress" rows={5} /></div>;
   const groups = [...new Set(data.skills.map((s) => s.group))];
   const w = data.week;
   // The skills most worth working on: lowest score first, among those with a record.

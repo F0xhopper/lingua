@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { Card, ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { AUTH_ENABLED } from "@/lib/config";
-import { reloadTo } from "@/lib/hooks";
+import { reloadTo, useReading } from "@/lib/hooks";
+import { FONTS, READING_DEFAULT, SIZES, SPACINGS, WEIGHTS, type ReadingPrefs } from "@/lib/reading";
 import { supabase } from "@/lib/supabase/client";
 import { useResource, useTutor } from "@/lib/tutor";
 import type { BooksView, SettingsView } from "@/lib/types";
@@ -36,6 +37,7 @@ export default function SettingsPage() {
   const [restarting, setRestarting] = useState(false);
   const [erasing, setErasing] = useState(false);
   const [typed, setTyped] = useState("");
+  const { reading, setReading } = useReading();
 
   useEffect(() => {
     void supabase()?.auth.getUser().then(({ data }) => setEmail(data.user?.email ?? null));
@@ -52,6 +54,15 @@ export default function SettingsPage() {
       void settings.reload();
     }
   };
+
+  // The Latin changes at once on this device; the account remembers it for the others.
+  const read = (patch: Partial<ReadingPrefs>) => {
+    const next = { ...reading, ...patch };
+    setReading(next);
+    void save({ reading: next });
+  };
+  const options = <K extends string>(table: Record<K, { label: string }>) => (Object.keys(table) as K[]).map((value) => ({ value, label: table[value].label }));
+  const isDefault = (Object.keys(READING_DEFAULT) as (keyof ReadingPrefs)[]).every((k) => reading[k] === READING_DEFAULT[k]);
 
   const setScope = async (items: { book_id: number; from: number; to: number }[]) => {
     try {
@@ -94,7 +105,7 @@ export default function SettingsPage() {
   };
 
   if (settings.error) return <div className="page"><ErrorNote message={settings.error} retry={settings.reload} /></div>;
-  if (!settings.data) return <div className="page"><Skeleton rows={4} /></div>;
+  if (!settings.data) return <div className="page"><div className="skeleton mb-6 h-8 w-40" aria-hidden /><Skeleton kind="settings" rows={5} /></div>;
   const s = settings.data;
 
   const line = (title: string, detail: string, control: React.ReactNode) => (
@@ -138,6 +149,23 @@ export default function SettingsPage() {
             "How much you read at a time under Read.",
             <Choice label="Sentences per passage" value={s.passage_length} onChange={(v) => save({ passage_length: v })} options={[4, 6, 8, 10].map((n) => ({ value: n, label: String(n) }))} />,
           )}
+        </div>
+      </Card>
+
+      <Card left="Reading" right={isDefault ? "" : <button className="text-[12.5px] text-muted underline-offset-2 hover:underline" onClick={() => read(READING_DEFAULT)}>Reset</button>} className="mt-4">
+        <div>
+          <div className="px-[22px] pb-1 pt-1">
+            <div className="leaf leaf-sm" aria-label="How the Latin will look">
+              <p className="latin versal" lang="la">
+                In principio erat Verbum et Verbum erat apud Deum et Deus erat Verbum
+              </p>
+              <p className="mt-2 text-[13px] text-muted">This is how the Latin looks everywhere in Lingua.</p>
+            </div>
+          </div>
+          {line("Typeface", "Garamond is the bookish default. Sans is plainer and can be easier on a small screen.", <Choice label="Typeface" value={reading.font} onChange={(font) => read({ font })} options={options(FONTS)} />)}
+          {line("Text size", "Only the Latin changes size; the rest of the app stays as it is.", <Choice label="Text size" value={reading.size} onChange={(size) => read({ size })} options={options(SIZES)} />)}
+          {line("Line spacing", "More room between lines helps when you are picking words out one at a time.", <Choice label="Line spacing" value={reading.spacing} onChange={(spacing) => read({ spacing })} options={options(SPACINGS)} />)}
+          {line("Weight", "A slightly heavier letter, for a dim screen or tired eyes.", <Choice label="Weight" value={reading.weight} onChange={(weight) => read({ weight })} options={options(WEIGHTS)} />)}
         </div>
       </Card>
 

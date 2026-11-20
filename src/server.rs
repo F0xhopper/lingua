@@ -536,6 +536,8 @@ async fn tutor_prepare(app: &Arc<App>, ctx: &Ctx, question: &str) -> Api<crate::
 /// false when nobody is listening any more. This blocks, so it runs off the request thread.
 fn tutor_answer(app: &App, system: &str, messages: &[(String, String)], mut on_text: impl FnMut(&str) -> bool) -> Result<String> {
     if let Some(stub) = &app.tutor_stub {
+        // A real answer takes a moment to start; the stand-in does too, so the wait is seen.
+        std::thread::sleep(Duration::from_millis(500));
         for word in stub.split_inclusive(' ') {
             if !on_text(word) {
                 break;
@@ -571,16 +573,25 @@ async fn tutor_ask(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<Question
     }
 }
 
-/// Ask the tutor and receive the answer as it is written: `delta` events carrying text,
-/// then `done` with the conversation, or `error` with a message. If the learner stops
-/// listening, the answer is dropped and nothing is recorded.
-async fn tutor_stream(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<QuestionBody>) -> Api<Sse<impl tokio_stream::Stream<Item = std::result::Result<Event, std::convert::Infallible>>>> {
+/// Ask the tutor and receive the answer as it is written: one `status` event saying which
+/// passages were found for the question, `delta` events carrying text, then `done` with the
+/// conversation, or `error` with a message. If the learner stops listening, the answer is
+/// dropped and nothing is recorded.
+async fn tutor_stream(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<QuestionBody>) -> Api<impl IntoResponse> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let question = b.question.trim().to_string();
     let prepared = tutor_prepare(&app, &ctx, &question).await?;
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(64);
     let (user, tz) = (ctx.user.id.clone(), ctx.tz);
+    // What the answer will be built from, said before the model starts writing.
+    let found = json!({
+        "stage": "found",
+        "passages": prepared.sources.iter().map(|s| json!({"n": s.n, "citation": s.citation})).collect::<Vec<_>>(),
+    });
     tokio::spawn(async move {
+        if tx.send(Event::default().event("status").data(found.to_string())).await.is_err() {
+            return;
+        }
         let gone = Arc::new(AtomicBool::new(false));
         let (app2, tx2, gone2) = (app.clone(), tx.clone(), gone.clone());
         let (system, messages) = (prepared.system.clone(), prepared.messages.clone());
@@ -610,7 +621,10 @@ async fn tutor_stream(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<Quest
         };
         let _ = tx.send(event).await;
     });
-    Ok(Sse::new(tokio_stream::StreamExt::map(tokio_stream::wrappers::ReceiverStream::new(rx), Ok)))
+    let events = tokio_stream::StreamExt::map(tokio_stream::wrappers::ReceiverStream::new(rx), Ok::<Event, std::convert::Infallible>);
+    // "no-transform" stops anything in between (the web app's proxy, a CDN) from compressing
+    // the stream, which would hold every event back until the answer was complete.
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-cache, no-transform"), (axum::http::HeaderName::from_static("x-accel-buffering"), "no")], Sse::new(events)))
 }
 
 #[derive(Deserialize)]

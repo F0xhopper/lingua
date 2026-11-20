@@ -259,6 +259,8 @@ export interface SettingsView {
   level: number;
   level_label: string;
   cefr: Cefr;
+  /** How the Latin is set, as last saved to the account; null if never chosen. */
+  reading: import("@/lib/reading").ReadingPrefs | null;
   ai: boolean;
   focus: string[];
   avoid: string[];

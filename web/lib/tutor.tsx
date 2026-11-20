@@ -168,16 +168,47 @@ export function useTutor(): Tutor {
   return t;
 }
 
+// The last answer for each page's data, and requests already on their way. A page shows
+// what it had last time at once and then the fresh copy; nothing here outlives a reload.
+const kept = new Map<string, unknown>();
+const coming = new Map<string, Promise<unknown>>();
+
+function fetchResource<T>(path: string): Promise<T> {
+  const existing = coming.get(path);
+  if (existing) return existing as Promise<T>;
+  const request = api<T>(path)
+    .then((data) => {
+      kept.set(path, data);
+      return data;
+    })
+    .finally(() => coming.delete(path));
+  coming.set(path, request);
+  return request;
+}
+
+/** Fetch a page's data before it is opened (on hover or focus of its link), quietly. */
+export function prefetch(path: string) {
+  void fetchResource(path).catch(() => {});
+}
+
 /** Load a page's data from the API, with loading and error states. */
 export function useResource<T>(path: string) {
-  const [data, setData] = useState<T | null>(null);
+  const [data, setDataRaw] = useState<T | null>(() => (kept.get(path) as T | undefined) ?? null);
   const [error, setError] = useState<string | null>(null);
+  const setData = useCallback(
+    (value: T) => {
+      kept.set(path, value);
+      setDataRaw(value);
+    },
+    [path],
+  );
   const load = useCallback(async () => {
     try {
-      setData(await api<T>(path));
+      setDataRaw(await fetchResource<T>(path));
       setError(null);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : "Something went wrong.");
+      // With an earlier copy on screen, a failed refresh is not worth replacing it with an error.
+      if (!kept.has(path)) setError(e instanceof ApiError ? e.message : "Something went wrong.");
     }
   }, [path]);
   useEffect(() => {

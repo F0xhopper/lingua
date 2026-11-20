@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, Check, X } from "lucide-react";
 import { Latin, WordTable } from "@/components/latin";
 import { Pilcrow } from "@/components/ornaments";
 import { Card, CountUp, Key, Meter, Working } from "@/components/ui";
 import { percent, plural } from "@/lib/format";
-import { modeTone } from "@/lib/tones";
+import { modeTone, toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { SessionView } from "@/lib/types";
 
@@ -86,7 +86,7 @@ function Citation({ s }: { s: SessionView }) {
   return (
     <div className="leaf-head">
       <span className="label flex items-center gap-1.5">
-        <Pilcrow size={11} style={{ color: "var(--tone)" }} /> {ex.citation}
+        <Pilcrow size={11} style={{ color: "var(--tone-line)" }} /> {ex.citation}
       </span>
       {ex.source === "g" && <span className="chip">Written by the model · not Scripture</span>}
       {s.retry && <span className="chip">Second try · not counted</span>}
@@ -125,7 +125,7 @@ export function Session({ s }: { s: SessionView }) {
   if (s.phase === "summary" && s.summary) return <Summary s={s} />;
 
   return (
-    <div className="page rise" style={{ "--tone": modeTone(s.mode) } as CSSProperties}>
+    <div className="page rise" style={toneVars(modeTone(s.mode))}>
       <div className="mb-5 flex items-center gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-3">
@@ -168,7 +168,7 @@ export function Session({ s }: { s: SessionView }) {
 
       {ex && s.phase !== "card" && (
         <>
-          <div className="leaf">
+          <div className="leaf cited" data-cite={ex.citation}>
           <Citation s={s} />
           {ex.context && (s.phase === "answering" || s.phase === "spot") && (
             <p className="serif mb-2 text-[16px] italic text-faint" lang="la">
@@ -581,7 +581,7 @@ function Summary({ s }: { s: SessionView }) {
 
   return (
     <div className="page rise">
-      <div className="mb-6 text-center" style={{ "--tone": modeTone(s.mode) } as CSSProperties}>
+      <div className="mb-6 text-center" style={toneVars(modeTone(s.mode))}>
         <span className="tile tile-solid pop mx-auto mb-4 !h-12 !w-12 !rounded-2xl">
           <Check size={24} strokeWidth={2.6} />
         </span>

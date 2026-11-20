@@ -1,11 +1,12 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
+import { useState } from "react";
 import { ArrowRight, Check, Minus, X } from "lucide-react";
 import { Latin } from "@/components/latin";
 import { Pilcrow } from "@/components/ornaments";
 import { Card, Working } from "@/components/ui";
 import { plural } from "@/lib/format";
+import { TONE, toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { PassageView } from "@/lib/types";
 
@@ -26,11 +27,11 @@ export function Passage({ p }: { p: PassageView }) {
     });
 
   return (
-    <div className="page rise" style={{ "--tone": "var(--sky)" } as CSSProperties}>
+    <div className="page rise" style={toneVars(TONE.read)}>
       <div className="mb-6 flex items-start justify-between gap-4">
         <div>
           <div className="label mb-1 flex items-center gap-1.5">
-            <Pilcrow size={11} style={{ color: "var(--tone)" }} /> {p.reread ? "Reading again" : "Reading"}
+            <Pilcrow size={11} style={{ color: "var(--tone-line)" }} /> {p.reread ? "Reading again" : "Reading"}
           </div>
           <h1 className="title !text-[24px]">{p.title}</h1>
         </div>
@@ -41,7 +42,7 @@ export function Passage({ p }: { p: PassageView }) {
 
       <div className="leaf space-y-4">
         {p.sentences.map((s, i) => (
-          <div key={s.n} className="grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2">
+          <div key={s.n} className="cited grid grid-cols-[2rem_minmax(0,1fr)] gap-x-2" data-cite={s.citation}>
             {p.phase === "mark" ? (
               <button
                 className="btn btn-icon !h-7 !w-7 mt-1"

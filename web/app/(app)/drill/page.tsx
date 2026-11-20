@@ -6,6 +6,7 @@ import { ArrowRight, Ban, Target, Zap } from "lucide-react";
 import { StatusMark } from "@/components/ornaments";
 import { Card, ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
+import { TONE, toneVars } from "@/lib/tones";
 import { useResource, useTutor } from "@/lib/tutor";
 import type { Action, SkillsView } from "@/lib/types";
 
@@ -54,7 +55,7 @@ export default function DrillPage() {
             </button>
           )}
 
-          <button className="card flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-raised" onClick={() => start({ type: "warmup" })} disabled={working} style={{ "--tone": "var(--lilac)" } as React.CSSProperties}>
+          <button className="card flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-raised" onClick={() => start({ type: "warmup" })} disabled={working} style={toneVars(TONE.drill)}>
             <span className="tile tile-solid">
               <Zap size={17} strokeWidth={2} />
             </span>

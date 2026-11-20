@@ -56,8 +56,8 @@ export function Login() {
     <main className="flex min-h-dvh items-center justify-center p-5">
       <div className="rise w-full max-w-[400px] p-2">
         <div className="flex items-center gap-3">
-          <Logo size={34} />
-          <span className="text-[24px] font-semibold leading-none tracking-tight">Lingua</span>
+          <Logo size={36} />
+          <span className="serif text-[32px] font-semibold leading-none tracking-tight">Lingua</span>
         </div>
         <h1 className="title mt-8">Read Latin, a little every day.</h1>
         <p className="mt-2 text-muted">A tutor built on the Vulgate New Testament that works out what you understood and what to show you next.</p>

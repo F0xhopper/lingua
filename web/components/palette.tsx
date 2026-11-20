@@ -33,7 +33,8 @@ const FIXED: Item[] = [
   { group: "Go to", label: "Words", hint: "Everything in review", href: "/words", words: "vocabulary" },
   { group: "Go to", label: "Compose", hint: "New sentences on a subject", href: "/compose" },
   { group: "Go to", label: "Progress", hint: "Level, week and skills", href: "/progress", words: "stats" },
-  { group: "Go to", label: "Settings", hint: "Answer mode, sources, account", href: "/settings", words: "preferences" },
+  { group: "Go to", label: "Settings", hint: "Answer mode, reading, sources, account", href: "/settings", words: "preferences font size text" },
+  { group: "Go to", label: "Keyboard shortcuts", hint: "Every key, listed", run: () => window.dispatchEvent(new CustomEvent("lingua:shortcuts")), words: "keys help hotkeys" },
 ];
 
 /** A command palette: jump to a page, start a session, open a book or drill a skill or word. */

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-/* Lingua: a black-and-grey base with a handful of pastels. Mint is the colour of the main
+/* Lingua: a black-and-grey base with a handful of pastels. Ochre gold is the colour of the main
    action; each part of the app has its own pastel so it can be recognised at a glance. */
 :root {
   --bg: #060607;
@@ -22,26 +22,37 @@
   --float: 0 24px 80px -12px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.08);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  --primary: #7ee8b9;
-  --mint: #7ee8b9;
-  --sky: #8ccbff;
-  --lilac: #c3adff;
-  --butter: #ffe38a;
-  --peri: #a9b8ff;
-  --peach: #ffbc98;
-  --rose: #f5b0cc;
+  /* Pastels of the pigments a Roman wall or a manuscript was painted with. */
+  --primary: #f3dda0;
+  --clay: #ecab8f;
+  --azure: #a1c3e7;
+  --mauve: #d69cc4;
+  --ochre: #f3dda0;
+  --sage: #a1d8b5;
+  --olive: #c9d49a;
+  --vellum: #e9d9c8;
+  /* The same colours as a line, an icon or a letter on the page. On black the pastel itself
+     is bright enough; the light theme swaps in darker shades. */
+  --clay-line: var(--clay);
+  --azure-line: var(--azure);
+  --mauve-line: var(--mauve);
+  --ochre-line: var(--ochre);
+  --sage-line: var(--sage);
+  --olive-line: var(--olive);
+  --vellum-line: var(--vellum);
   /* Ink that sits on a pastel. */
-  --ink: #08110c;
+  --ink: #141006;
   /* The main colour as text or a line on the page. */
   --accent: var(--primary);
-  --accent-soft: rgba(126, 232, 185, 0.14);
-  --warn: var(--peach);
+  --accent-soft: rgba(243, 221, 160, 0.14);
+  /* A sharp red, well away from the gold and the clay. */
+  --warn: #ff7166;
 
   --heat-0: #17181b;
-  --heat-1: #1f4435;
-  --heat-2: #2f7558;
-  --heat-3: #52b88c;
-  --heat-4: #7ee8b9;
+  --heat-1: #453d24;
+  --heat-2: #7d7045;
+  --heat-3: #b8a673;
+  --heat-4: #f3dda0;
   color-scheme: dark;
 }
 
@@ -63,24 +74,34 @@
   --well: rgba(0, 0, 0, 0.04);
   --float: 0 24px 80px -12px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(0, 0, 0, 0.08);
 
-  --primary: #23966c;
-  --mint: #23966c;
-  --sky: #4a9bd6;
-  --lilac: #8f77d9;
-  --butter: #c79a1e;
-  --peri: #6f82e0;
-  --peach: #d9764a;
-  --rose: #d86a9c;
-  --ink: #04130c;
-  --accent: #0e7653;
-  --accent-soft: rgba(14, 118, 83, 0.1);
-  --warn: #b0501f;
+  /* The main action is a solid gold, so the button stands out on white. */
+  --primary: #e6c56a;
+  /* Pastels for fills, with dark ink on them. */
+  --clay: #ecab8f;
+  --azure: #a1c3e7;
+  --mauve: #d69cc4;
+  --ochre: #f3dda0;
+  --sage: #a1d8b5;
+  --olive: #c9d49a;
+  --vellum: #e9d9c8;
+  /* Darker shades of each, for lines, icons and letters: all at least 4.5:1 on the page. */
+  --clay-line: #9c4424;
+  --azure-line: #2c6aa6;
+  --mauve-line: #8f3f7a;
+  --ochre-line: #856300;
+  --sage-line: #2a7a4c;
+  --olive-line: #5f6b1f;
+  --vellum-line: #7a6548;
+  --ink: #1a1305;
+  --accent: #856300;
+  --accent-soft: rgba(133, 99, 0, 0.1);
+  --warn: #b3261e;
 
-  --heat-0: #e4e4e0;
-  --heat-1: #b4e3cd;
-  --heat-2: #6fcaa2;
-  --heat-3: #2fa578;
-  --heat-4: #0e7653;
+  --heat-0: #e6e6e2;
+  --heat-1: #eed58a;
+  --heat-2: #dcb23c;
+  --heat-3: #b88a12;
+  --heat-4: #7a5a00;
   color-scheme: light;
 }
 
@@ -101,13 +122,13 @@
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
   --color-primary: var(--primary);
-  --color-mint: var(--mint);
-  --color-rose: var(--rose);
-  --color-sky: var(--sky);
-  --color-lilac: var(--lilac);
-  --color-butter: var(--butter);
-  --color-peri: var(--peri);
-  --color-peach: var(--peach);
+  --color-clay: var(--clay);
+  --color-azure: var(--azure);
+  --color-mauve: var(--mauve);
+  --color-ochre: var(--ochre);
+  --color-sage: var(--sage);
+  --color-olive: var(--olive);
+  --color-vellum: var(--vellum);
   --color-ink: var(--ink);
   --color-warn: var(--warn);
   --font-sans: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
@@ -165,10 +186,74 @@ body {
 }
 
 .main {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+/* The edge between the page and the tutor column. Nothing shows until it is pointed at (or
+   reached with Tab); then a line and a round handle appear that open or close the column. */
+.edge {
+  display: none;
+}
+@media (min-width: 1180px) and (hover: hover) {
+  .edge {
+    position: absolute;
+    z-index: 5;
+    top: 72px;
+    right: 0;
+    bottom: 12px;
+    width: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .edge::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--line-strong);
+    opacity: 0;
+    transition: opacity 0.18s var(--ease);
+  }
+  .edge button {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--muted);
+    opacity: 0;
+    transform: scale(0.85);
+    transition:
+      opacity 0.18s var(--ease),
+      transform 0.18s var(--ease),
+      color 0.18s var(--ease);
+  }
+  .edge:hover::before,
+  .edge:focus-within::before,
+  .edge:hover button,
+  .edge button:focus-visible {
+    opacity: 1;
+  }
+  .edge:hover button,
+  .edge button:focus-visible {
+    transform: none;
+  }
+  .edge button:hover {
+    color: var(--fg);
+  }
 }
 
 .topbar {
@@ -259,18 +344,28 @@ body {
   font-family: var(--font-serif);
 }
 
+/* The Latin follows the learner's reading preferences (Settings), set as variables on the
+   root before the page paints. */
 .latin {
-  font-family: var(--font-serif);
-  font-size: clamp(23px, 2.6vw, 30px);
-  line-height: 1.5;
+  font-family: var(--reading-font, var(--font-serif));
+  font-size: calc(clamp(23px, 2.6vw, 30px) * var(--reading-scale, 1));
+  line-height: var(--reading-leading, 1.5);
+  font-weight: var(--reading-weight, 400);
   letter-spacing: 0.003em;
-  font-feature-settings: "liga", "dlig", "onum";
+  font-feature-settings: "liga", "locl" 0;
+}
+
+/* The serif face redraws u as v and j as i in text marked as Latin (its "locl" feature).
+   Show the words as they are spelled in the text instead. */
+:lang(la) {
+  font-feature-settings: "locl" 0;
 }
 
 .latin-sm {
-  font-family: var(--font-serif);
-  font-size: 19px;
-  line-height: 1.55;
+  font-family: var(--reading-font, var(--font-serif));
+  font-size: calc(19px * var(--reading-scale, 1));
+  line-height: calc(var(--reading-leading, 1.5) + 0.05);
+  font-weight: var(--reading-weight, 400);
 }
 
 .prose {
@@ -281,13 +376,13 @@ body {
 
 /* A versal: the enlarged first letter of a manuscript paragraph. */
 .versal::first-letter {
-  font-family: var(--font-serif);
+  font-family: var(--reading-font, var(--font-serif));
   font-size: 2.1em;
   line-height: 0.8;
   font-weight: 500;
   text-transform: uppercase;
   padding-right: 0.04em;
-  color: var(--tone, var(--accent));
+  color: var(--tone-line, var(--accent));
 }
 
 /* The leaf: the panel every piece of Latin sits on. */
@@ -624,7 +719,7 @@ body {
   background: var(--mark);
 }
 .nav-item:hover .tile {
-  color: var(--tone, var(--fg));
+  color: var(--tone-line, var(--fg));
 }
 .nav-item[data-active="true"] {
   color: var(--fg);
@@ -650,7 +745,7 @@ body {
   color: var(--fg);
 }
 .tab-item[data-active="true"] svg {
-  color: var(--tone, var(--primary));
+  color: var(--tone-line, var(--accent));
 }
 
 .row {
@@ -706,7 +801,7 @@ a.row:hover {
   text-decoration-thickness: 2px;
 }
 .word[data-focus="true"] {
-  background: var(--butter);
+  background: var(--clay);
   color: var(--ink);
 }
 .word[data-static="true"] {
@@ -716,7 +811,7 @@ a.row:hover {
   background: transparent;
 }
 .word[data-static="true"][data-focus="true"]:hover {
-  background: var(--butter);
+  background: var(--clay);
 }
 
 /* ---------- activity chart ---------- */
@@ -757,7 +852,7 @@ a.row:hover {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--tone, var(--primary));
+  background: var(--tone-line, var(--primary));
   transition: width 0.6s var(--ease);
 }
 
@@ -806,6 +901,29 @@ a.row:hover {
   animation: pulse 1.6s ease-in-out infinite;
 }
 
+/* A sentence the reader has just been taken to: a ring that swells once and fades. */
+@keyframes flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--tone-line, var(--primary)) 0%, transparent);
+    background-color: transparent;
+  }
+  16% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--tone-line, var(--primary)) 55%, transparent);
+    background-color: color-mix(in srgb, var(--tone-line, var(--primary)) 12%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--tone-line, var(--primary)) 0%, transparent);
+    background-color: transparent;
+  }
+}
+.cited {
+  border-radius: 12px;
+  scroll-margin: 96px 0;
+}
+.flash {
+  animation: flash 1.9s var(--ease) both;
+}
+
 /* For people who have asked their device for less motion: nothing animates or slides. */
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -815,6 +933,12 @@ a.row:hover {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  /* The ring that marks a cited sentence is information, so it stays, held still. */
+  .flash {
+    animation: none !important;
+    outline: 2px solid var(--tone-line, var(--primary));
+    outline-offset: 4px;
   }
 }
 
@@ -896,7 +1020,7 @@ a.row:hover {
 }
 /* An answer is set like a gloss in a margin: a ruled line down its side. */
 .gloss {
-  border-left: 2px solid var(--peri);
+  border-left: 2px solid var(--vellum-line);
   padding-left: 14px;
 }
 .cite {
@@ -908,7 +1032,7 @@ a.row:hover {
   padding: 0 5px;
   margin: 0 2px;
   border-radius: 999px;
-  background: var(--peri);
+  background: var(--vellum);
   color: var(--ink);
   font-size: 11.5px;
   font-weight: 700;
@@ -925,7 +1049,7 @@ a.row:hover {
   height: 15px;
   margin-left: 2px;
   border-radius: 2px;
-  background: var(--peri);
+  background: var(--vellum-line);
   vertical-align: -2px;
   animation: pulse 1s ease-in-out infinite;
 }

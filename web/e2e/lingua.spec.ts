@@ -454,3 +454,155 @@ test("the day starts with reading: one button opens the recommended book, and th
   await open(page, "Today");
   await expect(page.getByRole("list").getByText("Read a passage in John")).toBeVisible();
 });
+
+test("reading preferences: the Latin changes at once, survives a reload, and follows the account", async ({ page }) => {
+  await fresh(page, placed);
+  await page.goto("/settings");
+  const preview = page.getByLabel("How the Latin will look").locator("p.latin");
+  const size = () => preview.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  const scale = () => page.evaluate(() => document.documentElement.style.getPropertyValue("--reading-scale"));
+  const before = await size();
+
+  await page.getByRole("radiogroup", { name: "Text size" }).getByRole("radio", { name: "Largest" }).click();
+  await expect.poll(size).toBeGreaterThan(before * 1.25);
+  await page.getByRole("radiogroup", { name: "Typeface" }).getByRole("radio", { name: "Sans" }).click();
+  await expect.poll(() => preview.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/manrope/i);
+  await page.getByRole("radiogroup", { name: "Line spacing" }).getByRole("radio", { name: "Open" }).click();
+  await expect(page.getByRole("radiogroup", { name: "Line spacing" }).getByRole("radio", { name: "Open" })).toHaveAttribute("aria-checked", "true");
+
+  // It is kept with the account.
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).reading).toEqual({ font: "sans", size: "xl", spacing: "loose", weight: "regular" });
+
+  // After a reload it is already in place, and the Latin of a sentence uses it.
+  await page.reload();
+  expect(await scale()).toBe("1.135");
+  await practise(page);
+  const latin = page.locator("p.latin").first();
+  await expect(latin).toBeVisible();
+  expect(await latin.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/manrope/i);
+  expect(await latin.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight) / parseFloat(getComputedStyle(el).fontSize))).toBeCloseTo(1.78, 1);
+
+  // A device that has never seen the choice picks it up from the account.
+  await page.evaluate(() => localStorage.removeItem("lingua-reading"));
+  await page.reload();
+  await expect.poll(scale).toBe("1.135");
+
+  // And it can be put back.
+  await page.goto("/settings");
+  await page.getByRole("button", { name: "Reset" }).click();
+  await expect.poll(scale).toBe("1");
+  await expect(page.getByRole("button", { name: "Reset" })).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("the tutor says what it found while it works, and a citation takes you to the sentence", async ({ page }) => {
+  await fresh(page, placed);
+  await page.request.post("/api/tutor/clear", { data: {} });
+  await practise(page);
+  await expect(page.locator("p.latin").first()).toBeVisible();
+  await page.getByRole("button", { name: "Ask the Latin tutor" }).click();
+  const panel = page.getByRole("complementary", { name: "Latin tutor" });
+  const box = panel.getByLabel("Your question for the tutor");
+  await box.fill("What is the main verb doing?");
+  await box.press("Enter");
+
+  // Before a word of the answer: the passages it will be built from.
+  const found = panel.getByLabel("Passages found");
+  await expect(found).toBeVisible();
+  await expect(found.locator(".chip")).not.toHaveCount(0);
+  await expect(panel.getByText(/Reading (the passage|\d+ passages) and writing/)).toBeVisible();
+  // Then the answer, and the waiting line goes.
+  await expect(panel.getByRole("button", { name: "Open passage 1" })).toBeVisible();
+  await expect(found).toBeHidden();
+
+  // Passage 1 is the sentence on screen: opening it marks it there.
+  const sentence = page.locator("#main [data-cite]").first();
+  await panel.getByRole("button", { name: "Open passage 1" }).click();
+  await expect(panel.locator(".leaf p.latin-sm")).toBeVisible();
+  if (phone(page)) {
+    // On a phone the tutor covers the page, so nothing moves until asked; then it gets out of the way.
+    await expect(sentence).not.toHaveClass(/flash/);
+    await panel.getByRole("button", { name: "Show in the text" }).click();
+    await expect(panel).toBeHidden();
+  }
+  await expect(sentence).toHaveClass(/flash/);
+  await expect(sentence).toBeInViewport();
+  expect(errors).toEqual([]);
+});
+
+test("keyboard: the shortcuts list, going to a page, stepping through sentences, and the tutor's edge", async ({ page }) => {
+  test.skip(phone(page), "a phone has no keyboard");
+  await fresh(page, placed);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+
+  // ? lists every key; Esc closes it and nothing underneath reacts.
+  await page.keyboard.press("?");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(help).toBeVisible();
+  await expect(help.getByText("Next sentence of the text on screen")).toBeVisible();
+  await page.keyboard.press("t");
+  await expect(page.getByRole("complementary", { name: "Latin tutor" })).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(help).toBeHidden();
+
+  // G then a letter goes to a page.
+  await page.keyboard.press("g");
+  await page.keyboard.press("r");
+  await expect(page).toHaveURL(/\/read$/);
+  await expect(page.getByRole("heading", { name: "Read", level: 1 })).toBeVisible();
+
+  // / opens search; typing there does not trigger shortcuts.
+  await page.keyboard.press("/");
+  const search = page.getByPlaceholder("Jump to a page, a book, a skill or a Latin word");
+  await expect(search).toBeFocused();
+  await page.keyboard.type("keyboard");
+  await expect(page.getByText("Keyboard shortcuts")).toBeVisible();
+  await expect(page).toHaveURL(/\/read$/);
+  await page.keyboard.press("Escape");
+
+  // T opens the tutor; the edge of the page closes and opens it too.
+  const panel = page.getByRole("complementary", { name: "Latin tutor" });
+  await page.keyboard.press("t");
+  await expect(panel).toBeVisible();
+  await page.locator(".edge").hover();
+  await page.getByRole("button", { name: "Hide the tutor column" }).click();
+  await expect(panel).toBeHidden();
+  await page.locator(".edge").hover();
+  await page.getByRole("button", { name: "Show the tutor column" }).click();
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Close the tutor" }).click();
+
+  // ] and [ step through the sentences of a passage.
+  const started = await page.request.post("/api/action", { data: { type: "read", book_id: null } });
+  expect(started.ok()).toBe(true);
+  await page.goto("/session");
+  const sentences = page.locator("#main [data-cite]");
+  await expect(sentences.first()).toBeVisible();
+  await page.locator("h1").click();
+  await page.keyboard.press("]");
+  await expect(sentences.nth(0)).toHaveClass(/flash/);
+  await page.keyboard.press("]");
+  await expect(sentences.nth(1)).toHaveClass(/flash/);
+  await page.keyboard.press("[");
+  await expect(sentences.nth(0)).toHaveClass(/flash/);
+  expect(errors).toEqual([]);
+});
+
+test("pages show what they had at once on a second visit, and pointing at a link fetches its data", async ({ page }) => {
+  test.skip(phone(page), "hover needs a pointer");
+  await fresh(page, placed);
+  await page.goto("/");
+  await expect(page.getByText("Today’s plan")).toBeVisible();
+  // Pointing at Words asks for its data before the click.
+  const asked = page.waitForRequest((r) => r.url().endsWith("/api/words"));
+  await page.locator("aside").getByRole("link", { name: "Words" }).hover();
+  await asked;
+  await page.locator("aside").getByRole("link", { name: "Words" }).click();
+  await expect(page.getByRole("heading", { name: "Words", level: 1 })).toBeVisible();
+  // Coming back to Today, the plan is there straight away: no skeleton in between.
+  await page.locator("aside").getByRole("link", { name: "Today" }).click();
+  await expect(page.getByText("Today’s plan")).toBeVisible();
+  await expect(page.locator(".skeleton")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

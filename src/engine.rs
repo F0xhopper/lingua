@@ -1863,12 +1863,29 @@ impl<'a> Engine<'a> {
             "passages_per_day": self.passages_per_day, "practice_goal": self.practice_goal,
             "level": self.ability(), "level_label": learner::level_label(self.ability()), "ai": self.ai_on,
             "cefr": learner::cefr(self.store),
+            "reading": self.reading(),
             "focus": self.store.focus().iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>(),
             "avoid": self.store.avoid().iter().map(|s| skills::skill_name(s).to_string()).collect::<Vec<_>>(),
         })
     }
 
+    /// How the learner likes the Latin set (face, size, spacing, weight), or null if they
+    /// have never chosen. Kept with the account so it follows them between devices.
+    fn reading(&self) -> Value {
+        let Some(raw) = self.store.pref("reading") else { return Value::Null };
+        let parts: Vec<&str> = raw.split(',').collect();
+        if parts.len() != READING.len() || !parts.iter().zip(READING).all(|(p, (_, allowed))| allowed.contains(p)) {
+            return Value::Null;
+        }
+        Value::Object(READING.iter().zip(parts).map(|((key, _), p)| (key.to_string(), json!(p))).collect())
+    }
+
     pub fn set_settings(&self, v: &Value) -> Result<()> {
+        if v["reading"].is_object() {
+            // Only the offered choices are stored; anything else falls back to the default.
+            let chosen: Vec<&str> = READING.iter().map(|(key, allowed)| v["reading"][key].as_str().and_then(|c| allowed.iter().find(|a| **a == c).copied()).unwrap_or(allowed[0])).collect();
+            self.store.set_pref("reading", &chosen.join(","))?;
+        }
         if let Some(n) = v["session_length"].as_u64() {
             self.store.set_pref("session_length", &n.clamp(3, 30).to_string())?;
         }
@@ -1893,6 +1910,14 @@ impl<'a> Engine<'a> {
         Ok(())
     }
 }
+
+/// The reading choices offered, each with its allowed values (the first is the default).
+const READING: [(&str, &[&str]); 4] = [
+    ("font", &["garamond", "lora", "sans"]),
+    ("size", &["m", "s", "l", "xl"]),
+    ("spacing", &["normal", "tight", "loose"]),
+    ("weight", &["regular", "medium"]),
+];
 
 fn lemmas_at(ex: Option<&Exercise>, idx: &BTreeSet<usize>) -> Vec<String> {
     let Some(ex) = ex else { return Vec::new() };

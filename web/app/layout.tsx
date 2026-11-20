@@ -1,10 +1,13 @@
 import type { Metadata, Viewport } from "next";
-import { EB_Garamond, Geist_Mono, Manrope } from "next/font/google";
+import { EB_Garamond, Geist_Mono, Lora, Manrope } from "next/font/google";
+import { readingScript } from "@/lib/reading";
 import "./globals.css";
 
 const manrope = Manrope({ variable: "--font-manrope", subsets: ["latin", "latin-ext"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 const garamond = EB_Garamond({ variable: "--font-garamond", subsets: ["latin", "latin-ext"], style: ["normal", "italic"] });
+// A second reading face the learner can choose under Settings.
+const lora = Lora({ variable: "--font-lora", subsets: ["latin", "latin-ext"], display: "swap" });
 
 export const metadata: Metadata = {
   title: { default: "Lingua", template: "%s · Lingua" },
@@ -29,9 +32,9 @@ const themeScript = `try{var t=localStorage.getItem("lingua-theme");if(t==="ligh
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${manrope.variable} ${geistMono.variable} ${garamond.variable} antialiased`} suppressHydrationWarning>
+    <html lang="en" className={`${manrope.variable} ${geistMono.variable} ${garamond.variable} ${lora.variable} antialiased`} suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script dangerouslySetInnerHTML={{ __html: `${themeScript};${readingScript}` }} />
       </head>
       <body>{children}</body>
     </html>

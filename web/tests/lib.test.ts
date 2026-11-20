@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { dateOf, describe as describeCell, grid, levelFor, monthLabels, weekday } from "@/lib/activity";
 import { messageFor } from "@/lib/api";
 import { percent, plural, relativeDay } from "@/lib/format";
+import { FONTS, parseReading, READING_DEFAULT, READING_KEY, readingScript, readingVars, SIZES, SPACINGS, WEIGHTS, type ReadingPrefs } from "@/lib/reading";
 import { greeting, latinDay, roman, romanDate } from "@/lib/roman";
 
 describe("roman numerals", () => {
@@ -96,5 +97,48 @@ describe("formatting", () => {
     expect(messageFor(429, "Today's allowance is used up.")).toBe("Today's allowance is used up.");
     expect(messageFor(502)).toMatch(/not answering/);
     expect(messageFor(500)).toMatch(/went wrong/);
+  });
+});
+
+describe("reading preferences", () => {
+  it("falls back to the default for anything that was never offered", () => {
+    expect(parseReading(null)).toEqual(READING_DEFAULT);
+    expect(parseReading("large")).toEqual(READING_DEFAULT);
+    expect(parseReading({ font: "comic", size: "xl", spacing: 3, weight: "medium" })).toEqual({ font: "garamond", size: "xl", spacing: "normal", weight: "medium" });
+    // A name that exists on every object is not a choice.
+    expect(parseReading({ font: "toString", size: "constructor" })).toEqual(READING_DEFAULT);
+  });
+
+  it("sets the Latin through four variables, evening out the faces", () => {
+    expect(readingVars(READING_DEFAULT)).toMatchObject({ "--reading-scale": "1", "--reading-leading": "1.5", "--reading-weight": "400" });
+    const sans = readingVars({ font: "sans", size: "xl", spacing: "loose", weight: "medium" });
+    expect(sans["--reading-font"]).toContain("--font-manrope");
+    expect(sans["--reading-scale"]).toBe("1.135");
+    expect(sans["--reading-leading"]).toBe("1.78");
+    expect(sans["--reading-weight"]).toBe("500");
+  });
+
+  it("the script that runs before paint agrees with the app for every combination", () => {
+    const run = (stored: string | null) => {
+      const set: Record<string, string> = {};
+      const env = {
+        localStorage: { getItem: (k: string) => (k === READING_KEY ? stored : null) },
+        document: { documentElement: { style: { setProperty: (k: string, v: string) => (set[k] = v) } } },
+      };
+      new Function("localStorage", "document", readingScript)(env.localStorage, env.document);
+      return set;
+    };
+    for (const font of Object.keys(FONTS))
+      for (const size of Object.keys(SIZES))
+        for (const spacing of Object.keys(SPACINGS))
+          for (const weight of Object.keys(WEIGHTS)) {
+            const p = { font, size, spacing, weight } as ReadingPrefs;
+            expect(run(JSON.stringify(p))).toEqual(readingVars(p));
+          }
+    // Nothing stored, or something broken: the default, and never an error.
+    expect(run(null)).toEqual(readingVars(READING_DEFAULT));
+    expect(run("{not json")).toEqual({});
+    expect(run(JSON.stringify({ font: "comic", size: 9 }))).toEqual(readingVars(READING_DEFAULT));
+    expect(run(JSON.stringify({ font: "toString", size: "constructor", spacing: "valueOf", weight: "hasOwnProperty" }))).toEqual(readingVars(READING_DEFAULT));
   });
 });

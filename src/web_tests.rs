@@ -1162,6 +1162,23 @@ async fn the_tutor_api_explains_itself_when_there_is_no_model() {
 }
 
 #[tokio::test]
+async fn reading_preferences_are_kept_with_the_account_and_only_offered_choices_are_stored() {
+    let Some(c) = corpus() else { return };
+    let app = server::router(Arc::new(App::new(c, Backend::Sqlite(user_db()), None, Auth::Dev)), vec![]);
+    let (_, v, _) = call(&app, "GET", "/api/settings", None, None).await;
+    assert!(v["reading"].is_null(), "nothing chosen yet");
+    let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"reading": {"font": "lora", "size": "xl", "spacing": "loose", "weight": "medium"}}))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["reading"], json!({"font": "lora", "size": "xl", "spacing": "loose", "weight": "medium"}));
+    // Something that was never offered falls back to the default for that choice alone.
+    let (_, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"reading": {"font": "comic", "size": "l", "spacing": 3}}))).await;
+    assert_eq!(v["reading"], json!({"font": "garamond", "size": "l", "spacing": "normal", "weight": "regular"}));
+    // Saving another setting leaves it alone.
+    let (_, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"practice_goal": 10}))).await;
+    assert_eq!(v["reading"]["size"], "l");
+}
+
+#[tokio::test]
 async fn the_tutor_api_answers_streams_and_takes_feedback() {
     let Some(c) = corpus() else { return };
     let mut app = App::new(c, Backend::Sqlite(user_db()), None, Auth::Dev);
@@ -1188,7 +1205,16 @@ async fn the_tutor_api_answers_streams_and_takes_feedback() {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     assert!(res.headers()["content-type"].to_str().unwrap().starts_with("text/event-stream"));
+    // Nothing in between may compress (and so hold back) the stream.
+    assert!(res.headers()["cache-control"].to_str().unwrap().contains("no-transform"));
     let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    // First, what was found for the question; only then the answer.
+    let events: Vec<&str> = body.split("\n\n").filter(|e| e.starts_with("event: ")).collect();
+    assert!(events[0].starts_with("event: status"), "the first event says what was found: {}", events[0]);
+    let status: Value = serde_json::from_str(events[0].lines().find_map(|l| l.strip_prefix("data: ")).unwrap()).unwrap();
+    assert_eq!(status["stage"], "found");
+    assert!(status["passages"].as_array().unwrap().iter().all(|p| p["citation"].is_string() && p["n"].is_number()));
+    assert!(events[1].starts_with("event: delta"));
     let deltas: String = body
         .split("\n\n")
         .filter(|e| e.starts_with("event: delta"))

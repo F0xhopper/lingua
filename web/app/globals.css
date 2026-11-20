@@ -1147,53 +1147,196 @@ a.row:hover {
 
 /* ---------- grammar reference ---------- */
 
-.section {
-  margin: 36px 0 4px;
-  font-size: 19px;
+/* The sections of the reference: one row that scrolls sideways on a narrow screen. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 16px;
+  background: var(--raised);
+  overflow-x: auto;
+  scrollbar-width: none;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+.tab {
+  flex: none;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 13.5px;
   font-weight: 600;
-  letter-spacing: -0.01em;
-  scroll-margin-top: 16px;
-}
-.section-note {
-  max-width: 64ch;
-  margin-bottom: 14px;
-  font-size: 13px;
   color: var(--muted);
+  white-space: nowrap;
+  transition: background 0.18s var(--ease), color 0.18s var(--ease);
 }
-.page .row[id] {
-  scroll-margin-top: 16px;
+.tab:hover {
+  color: var(--fg);
+}
+.tab[aria-selected="true"] {
+  background: var(--primary);
+  color: var(--ink);
 }
 
-/* A table of forms: the case or person in small letters, the Latin in the reading face. */
+/* Choosing a verb: its kind in small letters, the verb itself in the reading face. */
+.pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  line-height: 34px;
+  transition: background 0.18s var(--ease), color 0.18s var(--ease), border-color 0.18s var(--ease);
+}
+.pill:hover {
+  color: var(--fg);
+  border-color: var(--line-strong);
+}
+.pill[aria-checked="true"] {
+  background: var(--primary);
+  border-color: transparent;
+  color: var(--ink);
+}
+.pill-kind {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+
+/* A table of forms. Columns are a fixed share of the width, so every table of a kind lines
+   up with the next; the case or person is in small letters and the Latin in the reading face. */
+.forms-box {
+  overflow-x: auto;
+}
 .forms {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
-  font-size: 13px;
 }
-.forms th {
-  padding: 5px 12px 5px 0;
+.forms th,
+.forms td {
+  padding: 7px 14px 7px 0;
   text-align: left;
-  font-weight: 500;
-  color: var(--faint);
-  white-space: nowrap;
-  font-size: 12px;
+  vertical-align: baseline;
+}
+.forms th:last-child,
+.forms td:last-child {
+  padding-right: 0;
 }
 .forms thead th {
-  padding-bottom: 6px;
+  padding-bottom: 8px;
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--muted);
-  white-space: normal;
+  vertical-align: bottom;
+}
+.forms tbody th {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--faint);
 }
 .forms td {
-  padding: 5px 12px 5px 0;
   font-family: var(--reading-font, var(--font-serif));
-  font-size: 16.5px;
+  font-size: 17px;
   line-height: 1.25;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .forms tbody tr {
   border-top: 1px solid var(--line);
+}
+.forms tbody tr:hover {
+  background: var(--mark);
+}
+/* One form shared by all three genders sits across them. */
+.forms td[colspan] {
+  text-align: center;
+}
+/* What a tense means, under its name. */
+.forms-sense {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--faint);
+}
+/* Several tenses side by side: wide enough to read, and scrolled sideways when the screen is not. */
+.forms-wide {
+  table-layout: auto;
+  min-width: max-content;
+}
+.forms-wide th,
+.forms-wide td {
+  padding-right: 26px;
+  white-space: nowrap;
+}
+.forms-wide th:first-child {
+  width: 6.5rem;
+  min-width: 6.5rem;
+}
+.forms-wide tbody th {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+}
+.forms-note {
+  max-width: 70ch;
+  margin-top: 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* A list of words: the Latin, then its meaning, then anything worth adding. */
+.entries > div {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
+  gap: 2px 18px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.entries > div:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.entries dt {
+  font-family: var(--reading-font, var(--font-serif));
+  font-size: 17px;
+  line-height: 1.3;
+}
+.entries dd {
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.entry-note {
+  display: block;
+  font-size: 12.5px;
+  color: var(--faint);
+}
+@media (max-width: 520px) {
+  .entries > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* One construction: its name, what it is, and an example. */
+.entry {
+  padding: 18px 22px;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 60px;
+}
+.entry:first-child {
+  border-top: 0;
 }

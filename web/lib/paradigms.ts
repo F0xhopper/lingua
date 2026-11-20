@@ -252,6 +252,163 @@ const SUM: VerbTable = {
   ],
 };
 
+/** A verb given form by form, for those that follow no pattern. `t` is "name|sense|six forms". */
+function irregular(id: string, title: string, meaning: string, parts: string, note: string, indicative: string[], subjunctive: string[], others: string[]): VerbTable {
+  const tense = (t: string): Tense => {
+    const [name, sense, forms] = t.split("|");
+    return { name, sense, forms: forms.split(" ") };
+  };
+  return {
+    id,
+    title,
+    meaning,
+    parts,
+    note,
+    groups: [
+      { title: "Indicative", tenses: indicative.map(tense) },
+      { title: "Subjunctive", tenses: subjunctive.map(tense) },
+    ],
+    others: others.map((o) => {
+      const [name, form, sense] = o.split("|");
+      return { name, form, sense };
+    }),
+  };
+}
+
+const CAPIO = conjugate({
+  id: "mixed",
+  title: "Mixed conjugation: capiō",
+  meaning: "",
+  parts: "capiō, capere, cēpī, captum",
+  note: "Third-conjugation verbs in -iō keep the i wherever the fourth has two vowels together (capiunt, capiam, capiēbam) and drop it elsewhere (capis, capere). Faciō, accipiō, iaciō and fugiō go this way.",
+  stem: "cap",
+  perfect: "cēp",
+  participle: "captus",
+  english: ["take", "taken"],
+  present: "iō is it imus itis iunt",
+  imperfect: "iēbam iēbās iēbat iēbāmus iēbātis iēbant",
+  future: "iam iēs iet iēmus iētis ient",
+  subjunctive: "iam iās iat iāmus iātis iant",
+  imperfectSubj: "erem erēs eret erēmus erētis erent",
+  passive: "ior eris itur imur iminī iuntur",
+  passiveImperfect: "iēbar iēbāris iēbātur iēbāmur iēbāminī iēbantur",
+  passiveFuture: "iar iēris iētur iēmur iēminī ientur",
+  infinitive: "capere",
+  passiveInfinitive: "capī",
+  presentParticiple: "capiēns, capientis",
+  imperative: "cape, capite",
+});
+// "I took" is the simple past; "taken" the participle.
+CAPIO.groups[0].tenses[3].sense = "I took, have taken";
+
+const IRREGULAR: VerbTable[] = [
+  irregular(
+    "deponent",
+    "Deponent: loquor",
+    "to speak",
+    "loquor, loquī, locūtus sum",
+    "Passive in form, active in meaning: loquitur is 'he speaks', locūtus est 'he spoke'. There is no active form. Common ones: sequor (follow), morior (die), ingredior (enter), patior (suffer), and in the first conjugation mīror, precor.",
+    [
+      "Present|I speak|loquor loqueris loquitur loquimur loquiminī loquuntur",
+      "Imperfect|I was speaking|loquēbar loquēbāris loquēbātur loquēbāmur loquēbāminī loquēbantur",
+      "Future|I shall speak|loquar loquēris loquētur loquēmur loquēminī loquentur",
+      "Perfect|I spoke, have spoken|locūtus·sum locūtus·es locūtus·est locūtī·sumus locūtī·estis locūtī·sunt",
+    ],
+    ["Present|that I may speak|loquar loquāris loquātur loquāmur loquāminī loquantur", "Imperfect|that I might speak|loquerer loquerēris loquerētur loquerēmur loquerēminī loquerentur"],
+    ["Infinitive|loquī|to speak", "Perfect infinitive|locūtum esse|to have spoken", "Present participle|loquēns, loquentis|speaking", "Perfect participle|locūtus, -a, -um|having spoken (active in sense)", "Imperative|loquere, loquiminī|speak! (to one, to several)"],
+  ),
+  irregular(
+    "possum",
+    "possum",
+    "to be able, can",
+    "possum, posse, potuī",
+    "Pot- in front of the forms of sum, becoming pos- before an s. Followed by an infinitive: potest venīre, he can come.",
+    [
+      "Present|I can|possum potes potest possumus potestis possunt",
+      "Imperfect|I could, was able|poteram poterās poterat poterāmus poterātis poterant",
+      "Future|I shall be able|poterō poteris poterit poterimus poteritis poterunt",
+      "Perfect|I could, have been able|potuī potuistī potuit potuimus potuistis potuērunt",
+    ],
+    ["Present|that I may be able|possim possīs possit possīmus possītis possint", "Imperfect|that I might be able|possem possēs posset possēmus possētis possent"],
+    ["Infinitive|posse|to be able", "Perfect infinitive|potuisse|to have been able"],
+  ),
+  irregular(
+    "eo",
+    "eō",
+    "to go",
+    "eō, īre, iī (īvī), itum",
+    "Very common in compounds: exeō (go out), introeō (go in), trānseō (cross), redeō (return), abeō (go away), pereō (perish). The stem is i-, or e- before a, o and u.",
+    [
+      "Present|I go|eō īs it īmus ītis eunt",
+      "Imperfect|I was going|ībam ībās ībat ībāmus ībātis ībant",
+      "Future|I shall go|ībō ībis ībit ībimus ībitis ībunt",
+      "Perfect|I went, have gone|iī īstī iit iimus īstis iērunt",
+    ],
+    ["Present|that I may go|eam eās eat eāmus eātis eant", "Imperfect|that I might go|īrem īrēs īret īrēmus īrētis īrent"],
+    ["Infinitive|īre|to go", "Perfect infinitive|īsse|to have gone", "Present participle|iēns, euntis|going", "Imperative|ī, īte|go! (to one, to several)"],
+  ),
+  irregular(
+    "volo",
+    "volō",
+    "to wish, want, be willing",
+    "volō, velle, voluī",
+    "Followed by an infinitive: vīs sānus fierī? do you want to be made well? Its present subjunctive is in -im, like sim.",
+    [
+      "Present|I want|volō vīs vult volumus vultis volunt",
+      "Imperfect|I wanted, was wanting|volēbam volēbās volēbat volēbāmus volēbātis volēbant",
+      "Future|I shall want|volam volēs volet volēmus volētis volent",
+      "Perfect|I wanted, have wanted|voluī voluistī voluit voluimus voluistis voluērunt",
+    ],
+    ["Present|that I may want|velim velīs velit velīmus velītis velint", "Imperfect|that I might want|vellem vellēs vellet vellēmus vellētis vellent"],
+    ["Infinitive|velle|to want", "Perfect infinitive|voluisse|to have wanted", "Present participle|volēns, volentis|wanting, willing"],
+  ),
+  irregular(
+    "nolo",
+    "nōlō",
+    "to be unwilling, not to want",
+    "nōlō, nōlle, nōluī",
+    "Volō with nōn in front. Its imperative with an infinitive is how Latin says 'do not': nōlī timēre, do not be afraid; nōlīte iūdicāre, do not judge.",
+    [
+      "Present|I do not want|nōlō nōn·vīs nōn·vult nōlumus nōn·vultis nōlunt",
+      "Imperfect|I did not want|nōlēbam nōlēbās nōlēbat nōlēbāmus nōlēbātis nōlēbant",
+      "Future|I shall not want|nōlam nōlēs nōlet nōlēmus nōlētis nōlent",
+      "Perfect|I did not want, refused|nōluī nōluistī nōluit nōluimus nōluistis nōluērunt",
+    ],
+    ["Present|that I may not want|nōlim nōlīs nōlit nōlīmus nōlītis nōlint", "Imperfect|that I might not want|nōllem nōllēs nōllet nōllēmus nōllētis nōllent"],
+    ["Infinitive|nōlle|to be unwilling", "Imperative|nōlī, nōlīte|do not … (with an infinitive)"],
+  ),
+  irregular(
+    "fero",
+    "ferō",
+    "to carry, bring, bear",
+    "ferō, ferre, tulī, lātum",
+    "Third conjugation with some vowels dropped (fers, fert, ferre), and stems from other verbs altogether in the perfect (tulī) and participle (lātus). Compounds: afferō (bring to), offerō (offer), auferō (take away), referō (bring back).",
+    [
+      "Present|I carry|ferō fers fert ferimus fertis ferunt",
+      "Imperfect|I was carrying|ferēbam ferēbās ferēbat ferēbāmus ferēbātis ferēbant",
+      "Future|I shall carry|feram ferēs feret ferēmus ferētis ferent",
+      "Perfect|I carried, have carried|tulī tulistī tulit tulimus tulistis tulērunt",
+    ],
+    ["Present|that I may carry|feram ferās ferat ferāmus ferātis ferant", "Imperfect|that I might carry|ferrem ferrēs ferret ferrēmus ferrētis ferrent"],
+    ["Infinitive|ferre|to carry", "Passive infinitive|ferrī|to be carried", "Perfect infinitive|tulisse|to have carried", "Present participle|ferēns, ferentis|carrying", "Perfect participle|lātus, -a, -um|carried", "Imperative|fer, ferte|carry! (to one, to several)"],
+  ),
+  irregular(
+    "fio",
+    "fīō",
+    "to become, be made, happen",
+    "fīō, fierī, factus sum",
+    "Serves as the passive of faciō: factum est, it was made, it came to pass. Active in form in the present, passive in the perfect.",
+    [
+      "Present|I become, am made|fīō fīs fit fīmus fītis fīunt",
+      "Imperfect|I was becoming|fīēbam fīēbās fīēbat fīēbāmus fīēbātis fīēbant",
+      "Future|I shall become|fīam fīēs fīet fīēmus fīētis fīent",
+      "Perfect|I became, was made|factus·sum factus·es factus·est factī·sumus factī·estis factī·sunt",
+    ],
+    ["Present|that I may become|fīam fīās fīat fīāmus fīātis fīant", "Imperfect|that I might become|fierem fierēs fieret fierēmus fierētis fierent"],
+    ["Infinitive|fierī|to become, be made", "Perfect infinitive|factum esse|to have become", "Perfect participle|factus, -a, -um|made, having become"],
+  ),
+];
+
 export const VERBS: VerbTable[] = [
   SUM,
   conjugate({
@@ -346,4 +503,258 @@ export const VERBS: VerbTable[] = [
     presentParticiple: "audiēns, audientis",
     imperative: "audī, audīte",
   }),
+  CAPIO,
+  ...IRREGULAR,
+];
+// The third and fourth conjugations come before the mixed one, which borrows from both.
+
+/** A plain list: a Latin word or phrase, what it means, and sometimes a note or an example. */
+export interface Entry {
+  latin: string;
+  english: string;
+  note?: string;
+}
+export interface WordList {
+  title: string;
+  note?: string;
+  entries: Entry[];
+}
+
+const list = (title: string, note: string | undefined, entries: string[]): WordList => ({
+  title,
+  note,
+  entries: entries.map((e) => {
+    const [latin, english, extra] = e.split("|");
+    return { latin, english, note: extra };
+  }),
+});
+
+/** What each case is for. */
+export const CASE_USES: WordList[] = [
+  list("Nominative", "The subject, and whatever is said to be the same as it.", ["Deus cāritās est|God is love|subject, and complement after sum", "vēnit Iēsūs|Jesus came|the subject often follows the verb"]),
+  list("Vocative", "The person spoken to. Like the nominative except in second-declension -us nouns.", ["Domine, salvā nōs|Lord, save us|-us becomes -e", "fīlī, dīmittuntur tibi peccāta|son, your sins are forgiven|-ius becomes -ī"]),
+  list("Accusative", "The direct object, and the goal of motion.", [
+    "vīdit hominem|he saw a man|direct object",
+    "vēnit in cīvitātem|he came into the city|after prepositions of motion",
+    "mānsit ibi duōs diēs|he stayed there two days|how long",
+    "dīcunt eum venīre|they say that he is coming|subject of an infinitive in reported speech",
+  ]),
+  list("Genitive", "Usually 'of': one noun depending on another.", ["fīlius Deī|the son of God|possession, relation", "ūnus discipulōrum|one of the disciples|part of a whole", "plēnus grātiae|full of grace|with some adjectives", "memor verbī|mindful of the word|with verbs of remembering and forgetting"]),
+  list("Dative", "'To' or 'for' a person: the one affected.", [
+    "dīxit eīs|he said to them|indirect object",
+    "crēdite mihi|believe me|the only object of some verbs: crēdō, serviō, placeō, noceō",
+    "nōmen eī erat Iōhannēs|his name was John|possession, with sum",
+    "bonum est nōbīs hīc esse|it is good for us to be here|the person concerned",
+  ]),
+  list("Ablative", "'By, with, from, in'. With a preposition, read the preposition; alone, look for one of these.", [
+    "verbō sānāvit|he healed with a word|means or instrument",
+    "ā Deō missus|sent by God|the agent, with ā or ab",
+    "tertiā diē|on the third day|time when",
+    "magnā vōce|with a loud voice|manner",
+    "maior Iōhanne|greater than John|comparison, without quam",
+    "hīs dictīs, abiit|when this had been said, he went away|ablative absolute",
+  ]),
+];
+
+/** Nouns that do not go quite like the tables. */
+export const ODD_NOUNS = list("Worth knowing", "Common nouns that step outside their pattern.", [
+  "Iēsūs|Jesus|accusative Iēsum; every other case Iēsū",
+  "deus|God, a god|vocative Deus; plural diī or deī, dative and ablative dīs or deīs",
+  "fīlius|son|vocative fīlī; so with other nouns in -ius",
+  "domus, f.|house|fourth declension with second-declension forms mixed in: domō (from home), domum (homewards), domī (at home)",
+  "vir, virī|man|second declension without -us; so puer, ager, magister",
+  "homō, hominis|man, human being|third declension; the stem is homin-",
+  "caro, carnis, f.|flesh|third declension; the stem is carn-",
+  "iter, itineris, n.|journey, way|third declension; the stem is itiner-",
+  "vīs, f.|force, power|accusative vim, ablative vī; plural vīrēs, strength",
+  "locus|place|plural loca, neuter",
+]);
+
+/** Comparison of adjectives and the adverbs made from them. */
+export const COMPARISON: { title: string; note: string; head: string[]; rows: string[][] }[] = [
+  {
+    title: "Comparison",
+    note: "The comparative (-ior, neuter -ius) declines like a third-declension noun: maior, maiōris. 'Than' is quam, or a plain ablative. The superlative goes like bonus.",
+    head: ["", "Positive", "Comparative", "Superlative"],
+    rows: [
+      ["high", "altus", "altior, altius", "altissimus"],
+      ["strong", "fortis", "fortior, fortius", "fortissimus"],
+      ["wretched", "miser", "miserior", "miserrimus"],
+      ["easy", "facilis", "facilior", "facillimus"],
+      ["good", "bonus", "melior, melius", "optimus"],
+      ["bad", "malus", "peior, peius", "pessimus"],
+      ["great", "magnus", "maior, maius", "maximus"],
+      ["small", "parvus", "minor, minus", "minimus"],
+      ["much, many", "multus", "plūs (plūrēs)", "plūrimus"],
+    ],
+  },
+  {
+    title: "Adverbs",
+    note: "From bonus-type adjectives the adverb ends in -ē; from third-declension ones in -iter. The comparative adverb is the neuter comparative (-ius); the superlative ends in -issimē.",
+    head: ["", "Adverb", "Comparative", "Superlative"],
+    rows: [
+      ["justly", "iūstē", "iūstius", "iūstissimē"],
+      ["bravely", "fortiter", "fortius", "fortissimē"],
+      ["well", "bene", "melius", "optimē"],
+      ["badly", "male", "peius", "pessimē"],
+      ["greatly", "magnopere", "magis", "maximē"],
+      ["much", "multum", "plūs", "plūrimum"],
+      ["little", "paulum", "minus", "minimē"],
+    ],
+  },
+];
+
+/** More pronouns, as lists: the ones that need only a line each. */
+export const MORE_PRONOUNS = list("Others", "Declined like the tables above unless noted.", [
+  "quis? quid?|who? what?|as quī, except these two forms; after sī, nisi, nē it means 'anyone, anything'",
+  "īdem, eadem, idem|the same|is, ea, id with -dem added: eiusdem, eundem",
+  "iste, ista, istud|that (of yours)|like ille",
+  "aliquis, aliquid|someone, something|like quis",
+  "quīdam, quaedam, quoddam|a certain|quī with -dam added",
+  "quīcumque, quaecumque, quodcumque|whoever, whatever|quī with -cumque added",
+  "nēmō|no one|accusative nēminem, dative nēminī",
+  "nihil|nothing|does not change",
+  "alius, alia, aliud|another, other|genitive alterīus, dative aliī",
+  "tōtus, sōlus, ūllus, nūllus|whole, alone, any, none|like bonus, but genitive in -īus and dative in -ī",
+  "meus, tuus, suus|my, your, his/her/their own|like bonus; the vocative of meus is mī",
+  "noster, vester|our, your (pl.)|like bonus, without the e: nostrī, vestrum",
+]);
+
+export const NUMBERS: { n: string; roman: string; cardinal: string; ordinal: string }[] = [
+  ["1", "I", "ūnus, ūna, ūnum", "prīmus"],
+  ["2", "II", "duo, duae, duo", "secundus"],
+  ["3", "III", "trēs, tria", "tertius"],
+  ["4", "IV", "quattuor", "quārtus"],
+  ["5", "V", "quīnque", "quīntus"],
+  ["6", "VI", "sex", "sextus"],
+  ["7", "VII", "septem", "septimus"],
+  ["8", "VIII", "octō", "octāvus"],
+  ["9", "IX", "novem", "nōnus"],
+  ["10", "X", "decem", "decimus"],
+  ["11", "XI", "ūndecim", "ūndecimus"],
+  ["12", "XII", "duodecim", "duodecimus"],
+  ["20", "XX", "vīgintī", "vīcēsimus"],
+  ["30", "XXX", "trīgintā", "trīcēsimus"],
+  ["40", "XL", "quadrāgintā", "quadrāgēsimus"],
+  ["50", "L", "quīnquāgintā", "quīnquāgēsimus"],
+  ["70", "LXX", "septuāgintā", "septuāgēsimus"],
+  ["100", "C", "centum", "centēsimus"],
+  ["1000", "M", "mīlle; plural mīlia", "mīllēsimus"],
+].map(([n, roman, cardinal, ordinal]) => ({ n, roman, cardinal, ordinal }));
+
+export const NUMBER_NOTES = list("How they decline", "From four to a hundred the numbers do not change. Ordinals go like bonus.", [
+  "ūnus|one|like bonus, but genitive ūnīus and dative ūnī",
+  "duo|two|duōs, duās; duōrum, duārum; duōbus, duābus",
+  "trēs|three|neuter tria; genitive trium; dative and ablative tribus",
+  "mīlia|thousands|a neuter plural noun with a genitive: quīnque mīlia hominum, five thousand men",
+  "semel, bis, ter|once, twice, three times|then quater, quīnquiēs, and septiēs for seven times",
+]);
+
+export const PREPOSITIONS: WordList[] = [
+  list("With the accusative", "Mostly motion towards, or position relative to something.", [
+    "ad|to, towards, at|vēnit ad eum, he came to him",
+    "adversus|against, towards",
+    "ante|before, in front of",
+    "apud|with, among, at the house of|apud vōs, among you",
+    "circā, circum|around, about",
+    "contrā|against, opposite",
+    "extrā|outside",
+    "inter|between, among",
+    "intrā|within",
+    "iuxtā|beside, near",
+    "ob|on account of",
+    "per|through, by means of|per ipsum, through him",
+    "post|after, behind",
+    "prope|near",
+    "propter|because of|propter nōmen meum, for my name's sake",
+    "secundum|according to|secundum Scrīptūrās",
+    "suprā|above",
+    "trāns|across",
+    "ultrā|beyond",
+    "ūsque ad|as far as, until",
+  ]),
+  list("With the ablative", "Mostly where from, or with whom.", [
+    "ā, ab|from; by (a person)|ā before a consonant, ab before a vowel",
+    "cōram|in the presence of",
+    "cum|with|joined on after a pronoun: mēcum, vōbīscum",
+    "dē|down from; about, concerning",
+    "ē, ex|out of, from|ex before a vowel",
+    "prae|before; because of|prae gaudiō, for joy",
+    "prō|for, on behalf of; in front of",
+    "sine|without",
+  ]),
+  list("With either", "Accusative for motion to a place, ablative for rest in it.", [
+    "in + accusative|into, to, against|intrāvit in domum, he went into the house",
+    "in + ablative|in, on, among|erat in domō, he was in the house",
+    "sub + accusative|to beneath, up to",
+    "sub + ablative|under|sub lēge, under the law",
+    "super + accusative|over, upon, above|super aquās, upon the waters",
+    "super + ablative|about, concerning",
+  ]),
+];
+
+export const LITTLE_WORDS: WordList[] = [
+  list("Joining", "Autem, enim, vērō and -que never come first in their clause; translate them first all the same.", [
+    "et|and; also, even|et … et, both … and",
+    "-que|and|attached to the second word: sacerdōtēs scrībaeque",
+    "atque, ac|and, and also",
+    "sed|but",
+    "autem|but, and, now|second word; often just marks a new step in the story",
+    "vērō|but, indeed|second word",
+    "enim|for|second word",
+    "nam|for",
+    "ergō, igitur, itaque|therefore, so, then",
+    "aut, vel|or|aut … aut, either … or",
+    "neque, nec|and not, nor|neque … neque, neither … nor",
+    "etiam, quoque|also, even|quoque follows its word",
+    "tamen|yet, nevertheless",
+  ]),
+  list("Opening a clause", "The mood of the verb often decides which meaning is meant.", [
+    "ut + subjunctive|in order to, so that; that|purpose, result, or the thing asked",
+    "ut + indicative|as, when",
+    "nē + subjunctive|so that … not, lest; that … not",
+    "quia, quoniam, quod|because; that|after verbs of saying and knowing, simply 'that'",
+    "sī|if",
+    "nisi|unless, if not; except",
+    "cum + subjunctive|when, since, although",
+    "cum + indicative|when|as a preposition: with",
+    "dum|while; until",
+    "dōnec|until",
+    "postquam|after",
+    "antequam, priusquam|before",
+    "sīcut|just as, like",
+    "quasi, tamquam|as if, like",
+    "quam|than; how; as|after a comparative, than",
+    "ubi|where; when",
+    "unde|from where",
+    "quō|to where",
+  ]),
+  list("Asking", "A question needs no change of word order.", [
+    "-ne|(marks a question)|attached to the first word: vidēsne? do you see?",
+    "nōnne|surely …?|expects the answer yes",
+    "num, numquid|surely not …?|expects the answer no",
+    "quis? quid?|who? what?",
+    "cūr? quārē?|why?",
+    "quōmodo?|how?",
+    "ubi? unde? quō?|where? from where? to where?",
+    "quandō?|when?",
+    "quot? quantus?|how many? how great?",
+  ]),
+  list("Time, place and manner", undefined, [
+    "nunc, iam|now; already|nōn iam, no longer",
+    "tunc|then",
+    "adhūc|still, as yet",
+    "statim, continuō|at once, immediately",
+    "iterum, rūrsus|again",
+    "semper|always",
+    "numquam|never",
+    "hodiē, crās, herī|today, tomorrow, yesterday",
+    "hīc, ibi, illīc|here, there",
+    "hūc, illūc|to here, to there",
+    "ita, sīc|thus, so",
+    "valdē, nimis|very, exceedingly",
+    "nōn, haud|not",
+    "ecce|behold, look",
+    "āmēn|truly; so be it",
+  ]),
 ];

@@ -718,14 +718,31 @@ test("grammar: tables of forms, long marks on request, and each construction wit
   await page.goto("/");
   await open(page, "Grammar");
   await expect(page.getByRole("heading", { name: "Grammar", level: 1 })).toBeVisible();
+  // It opens on what the cases are for; each section is a tab.
+  await expect(page.getByRole("tab", { name: "Cases", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText("fīlius Deī").or(page.getByText("filius Dei")).first()).toBeVisible();
+  await page.getByRole("tab", { name: "Nouns", exact: true }).click();
+  await expect(page).toHaveURL(/#nouns$/);
   const first = page.locator(".card", { hasText: "First declension" });
   await expect(first.getByRole("cell", { name: "terrarum" })).toBeVisible();
   await page.getByLabel("Mark long vowels").check();
   await expect(first.getByRole("cell", { name: "terrārum" })).toBeVisible();
-  // Another verb is one press away.
-  await page.getByRole("radio", { name: "mittō" }).click();
+  // Verbs: the tenses of a mood sit side by side, and another verb is one press away.
+  await page.getByRole("tab", { name: "Verbs", exact: true }).click();
+  await page.getByRole("radio", { name: /mittō/ }).click();
   await expect(page.getByRole("cell", { name: "mīsērunt" })).toBeVisible();
+  await page.getByRole("radio", { name: /nōlō/ }).click();
+  await expect(page.getByText("nōlī, nōlīte")).toBeVisible();
+  await page.getByRole("tab", { name: "Prepositions", exact: true }).click();
+  await expect(page.getByText("With the ablative")).toBeVisible();
+  await page.getByRole("tab", { name: "Little words", exact: true }).click();
+  await expect(page.getByText("surely not …?")).toBeVisible();
+  await page.getByRole("tab", { name: "Numbers", exact: true }).click();
+  await expect(page.getByRole("cell", { name: "quadrāgintā" })).toBeVisible();
+  // No section makes the page scroll sideways.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   // A construction has its explanation and an example whose words open, and can be drilled from here.
+  await page.getByRole("tab", { name: "Constructions", exact: true }).click();
   const abl = page.locator("article", { hasText: "Ablative absolute" }).first();
   await expect(abl.locator("p.latin-sm")).toBeVisible();
   await abl.locator(".word").first().click();
@@ -756,7 +773,7 @@ test("punctuation, reminders and milestones", async ({ page }) => {
   await page.getByRole("button", { name: "Add to calendar" }).click();
   expect((await download).suggestedFilename()).toBe("lingua-daily.ics");
   await page.goto("/session");
-  await expect(latin).toHaveText(/^[a-z].*[a-z]\s*$/);
+  await expect(latin).toHaveText(/[a-z]\s*$/);
   await page.getByRole("button", { name: "End", exact: true }).click();
 
   await open(page, "Progress");

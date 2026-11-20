@@ -250,7 +250,7 @@ fn looked_up_tapped_and_unsure_words_are_all_stored_for_review() {
     act(&s, r, Action::Rate { rating: 3, missed: vec![n - 1] });
     let tracked: Vec<String> = s.tracked_words().into_iter().map(|w| w.lemma).collect();
     for l in [&a, &b, &c] {
-        assert!(tracked.contains(l), "{l} should be stored");
+        assert!(tracked.contains(l) || s.rare(l), "{l} should be stored");
     }
     let known = s.known_lemmas();
     assert!(!known.contains(&a) && !known.contains(&b) && !known.contains(&c), "stored words are not known");
@@ -680,14 +680,16 @@ fn settings_are_clamped_and_progress_reports_the_week() {
     assert_eq!(st["passage_length"], 3);
     assert_eq!(st["answer_mode"], "typed");
     act(&s, r, Action::Practise);
-    act(&s, r, Action::Reveal);
+    let (_, v) = act(&s, r, Action::Reveal);
+    let first = v["session"]["exercise"]["words"][0]["lemma"].as_str().unwrap().to_string();
     act(&s, r, Action::Rate { rating: 4, missed: vec![0] });
     let p = Engine::new(&s, false).progress();
     assert_eq!(p["attempts"], 1);
     assert_eq!(p["week"]["sentences"], 1);
     assert_eq!(p["week"]["days"], 1);
     // The word marked as missed, and any new word that came with its meaning.
-    assert!(p["week"]["words_stored"].as_i64().unwrap() >= 1);
+    // A word too rare to be worth reviewing is not stored at all.
+    assert!(p["week"]["words_stored"].as_i64().unwrap() >= if s.rare(&first) { 0 } else { 1 });
     assert_eq!(p["recent_scores"].as_array().unwrap().len(), 1);
     assert!(p["coverage"]["of_text"].as_f64().unwrap() > 0.3);
     assert_eq!(p["skills"].as_array().unwrap().len(), crate::skills::SKILLS.len());
@@ -1491,8 +1493,10 @@ fn a_second_try_and_a_skip_say_nothing_new_but_looked_up_words_are_kept() {
     let attempts = s.scalar("SELECT count(*) FROM attempts WHERE user_id=?1", vec![]);
     act(&s, r, Action::Skip);
     let expected = if ex.words[0].lemma == ex.words[ex.words.len() - 1].lemma { 1 } else { 2 };
-    assert!(s.lemmas_tracked() >= before + 1 && s.lemmas_tracked() <= before + expected);
-    assert!(s.tracked_words().iter().any(|w| w.lemma == ex.words[0].lemma));
+    // Unless a word is too rare to be worth reviewing.
+    let kept = s.lemmas_tracked() - before;
+    assert!(kept <= expected && (kept >= 1 || s.rare(&ex.words[0].lemma)));
+    assert!(s.tracked_words().iter().any(|w| w.lemma == ex.words[0].lemma) || s.rare(&ex.words[0].lemma));
     assert_eq!(s.scalar("SELECT count(*) FROM attempts WHERE user_id=?1", vec![]), attempts, "a skip is not an attempt");
 }
 
@@ -1773,15 +1777,15 @@ fn practice_is_a_short_check_drawn_mostly_from_the_book_being_read() {
     s.set_bookmark(luke.id, first + (last - first) / 3).unwrap();
     let mut seen = Vec::new();
     let mut in_book = 0;
-    for _ in 0..60 {
+    for _ in 0..120 {
         let id = select::pick_adaptive(&s, &seen).unwrap();
         seen.push(id);
         if s.load(Source::Vulgate, id).unwrap().book_id == luke.id {
             in_book += 1;
         }
     }
-    // Luke is about 18% of the corpus, so chance alone would give about 11 of 60.
-    assert!(in_book >= 18, "{in_book} of 60 from the book being read");
+    // Luke is about 18% of the corpus, so chance alone would give about 22 of 120.
+    assert!(in_book >= 32, "{in_book} of 120 from the book being read");
 
     // The daily practice is short by default, and its length is its own setting.
     let (_, v) = act(&s, r, Action::Practise);

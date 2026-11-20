@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-/// The user id used by the terminal app and local development.
+/// The user id used in local development.
 pub const LOCAL_USER: &str = "local";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
@@ -77,6 +77,13 @@ pub struct Exercise {
     /// The preceding sentence, for context.
     pub context: Option<String>,
     pub book_id: i64,
+    /// The other sentences of the same verse that come first. The reference is the English
+    /// of the whole verse, so the learner is shown the whole verse it belongs to.
+    #[serde(default)]
+    pub before: Vec<String>,
+    /// The other sentences of the same verse that follow.
+    #[serde(default)]
+    pub after: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -173,7 +180,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// The local store used by the terminal app.
+    /// The local store, used by the evaluation commands.
     pub fn open() -> Result<Store> {
         Store::open_at(&paths::corpus_db(), &paths::user_db())
     }
@@ -552,7 +559,17 @@ impl Store {
             .corpus
             .query_row("SELECT text FROM sentences WHERE id=?1 AND book_id=?2 AND chapter=?3", params![id - 1, book_id, chapter], |r| r.get(0))
             .optional()?;
-        Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id })
+        // The sentences that share this one's English: the rest of its verse, either side.
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let mut st = self.corpus.prepare(
+            "SELECT id, text FROM sentences WHERE id BETWEEN ?1 AND ?2 AND id<>?3 AND book_id=?4 AND chapter=?5 AND reference=?6 ORDER BY id",
+        )?;
+        let rest = st.query_map(params![id - 12, id + 12, id, book_id, chapter, reference], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for (other, text) in rest.flatten() {
+            if other < id { before.push(text) } else { after.push(text) }
+        }
+        drop(st);
+        Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id, before, after })
     }
 
     fn load_generated(&self, id: i64) -> Result<Exercise> {
@@ -562,7 +579,7 @@ impl Store {
         let words: Vec<Word> = serde_json::from_str(&r.s(4)).unwrap_or_default();
         let skills: Vec<String> = serde_json::from_str(&r.s(3)).unwrap_or_default();
         let citation = if topic.is_empty() { "Composed practice sentence".to_string() } else { format!("Composed practice sentence: {topic}") };
-        Ok(Exercise { source: Source::Generated, id, citation, text, reference: translation, words, skills, difficulty, context: None, book_id: 0 })
+        Ok(Exercise { source: Source::Generated, id, citation, text, reference: translation, words, skills, difficulty, context: None, book_id: 0, before: Vec::new(), after: Vec::new() })
     }
 
     #[allow(clippy::too_many_arguments)]

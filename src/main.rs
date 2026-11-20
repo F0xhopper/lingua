@@ -1,5 +1,4 @@
 mod ai;
-mod app;
 mod config;
 mod db;
 mod engine;
@@ -14,22 +13,17 @@ mod server;
 mod skills;
 mod store;
 mod tutor;
-mod ui;
-#[cfg(test)]
-mod tests;
 #[cfg(test)]
 mod web_tests;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
-use std::time::Duration;
 
 #[derive(Parser)]
 #[command(name = "lingua", about = "Lingua: an adaptive Latin reading tutor built on the Vulgate New Testament")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Option<Cmd>,
+    cmd: Cmd,
 }
 
 #[derive(Subcommand)]
@@ -69,35 +63,9 @@ enum Cmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Some(Cmd::BuildCorpus { force }) => corpus::build(force),
-        Some(Cmd::EvalGrader { cases }) => eval::run(&cases),
-        Some(Cmd::CheckTags { n, report }) => eval::check_tags(n, &report),
-        Some(Cmd::Serve { port, dev }) => server::serve(port, dev),
-        None => run_tui(),
+        Cmd::BuildCorpus { force } => corpus::build(force),
+        Cmd::EvalGrader { cases } => eval::run(&cases),
+        Cmd::CheckTags { n, report } => eval::check_tags(n, &report),
+        Cmd::Serve { port, dev } => server::serve(port, dev),
     }
-}
-
-fn run_tui() -> Result<()> {
-    let store = store::Store::open()?;
-    let cfg = config::Config::load();
-    let mut app = app::App::new(store, cfg);
-    let mut term = ratatui::init();
-    let res = (|| -> Result<()> {
-        loop {
-            term.draw(|f| ui::draw(f, &app))?;
-            if event::poll(Duration::from_millis(100))? {
-                if let Event::Key(k) = event::read()? {
-                    if k.kind == KeyEventKind::Press {
-                        app.on_key(k);
-                    }
-                }
-            }
-            app.on_tick();
-            if app.quit {
-                return Ok(());
-            }
-        }
-    })();
-    ratatui::restore();
-    res
 }

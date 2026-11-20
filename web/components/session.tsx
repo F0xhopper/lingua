@@ -110,6 +110,20 @@ function Citation({ s }: { s: SessionView }) {
   );
 }
 
+const WHOLE_VERSE = "This English is for the whole verse. Your sentence is the part in dark ink above; the grey Latin is the rest.";
+
+/** Latin shown around the sentence for its setting, never to be translated. */
+function Around({ label, lines, after }: { label: string; lines: string[]; after?: boolean }) {
+  return (
+    <div className={after ? "mt-3" : "mb-3"}>
+      <div className="label mb-0.5">{label}</div>
+      <p className="serif text-[16px] italic text-faint" lang="la">
+        {lines.join(" · ")}
+      </p>
+    </div>
+  );
+}
+
 export function Session({ s }: { s: SessionView }) {
   const { act, busy, view } = useTutor();
   const working = busy !== null;
@@ -127,6 +141,8 @@ export function Session({ s }: { s: SessionView }) {
   const quick = placing || (view?.answer_mode === "quick" && !typing);
   // When writing Latin, the Latin is held back until there is an answer to compare it with.
   const hidden = write && (ex?.words.length ?? 0) === 0;
+  // The sentence is only part of its verse: the rest is shown around it, in grey.
+  const part = !write && !!ex?.verse;
 
   const primary: (() => void) | null = working
     ? null
@@ -215,11 +231,9 @@ export function Session({ s }: { s: SessionView }) {
         <>
           <div className="leaf cited" data-cite={ex.citation}>
           <Citation s={s} />
-          {ex.context && (s.phase === "answering" || s.phase === "spot") && (
-            <p className="serif mb-2 text-[16px] italic text-faint" lang="la">
-              … {ex.context}
-            </p>
-          )}
+          {part && ex.verse!.before.length > 0 && <Around label="Earlier in this verse" lines={ex.verse!.before} />}
+          {!part && ex.context && (s.phase === "answering" || s.phase === "spot") && <Around label="The sentence before" lines={[ex.context]} />}
+          {(part || ex.context) && !write && (s.phase === "answering" || s.phase === "spot") && <div className="label mb-1">{placing ? "Read this" : "Translate this"}</div>}
 
           {write && (
             <p className={hidden ? "text-[21px] font-medium leading-snug tracking-tight" : "mb-3 text-[14px] text-muted"}>
@@ -257,6 +271,7 @@ export function Session({ s }: { s: SessionView }) {
             onParse={s.phase === "answering" && !placing ? (i) => act({ type: "parse", word: i }) : undefined}
             onUnsure={s.phase === "answering" && !placing ? (i) => act({ type: "unsure", word: i }) : undefined}
           />}
+          {part && ex.verse!.after.length > 0 && <Around label="The verse goes on" lines={ex.verse!.after} after />}
           </div>
 
           <div className="mt-6 space-y-5">
@@ -354,9 +369,10 @@ export function Session({ s }: { s: SessionView }) {
             {s.phase === "self_grade" && (
               <>
                 {s.error && <p className="text-[13.5px] text-muted">{s.error}</p>}
-                <Card left={write ? "Compare" : "Reference"} right={write ? "The Vulgate is above" : "Douay-Rheims"}>
+                <Card left={write ? "Compare" : "Reference"} right={write ? "The Vulgate is above" : part ? "Douay-Rheims · the whole verse" : "Douay-Rheims"}>
                   <div className="card-body">
                     <p className="prose">{write ? "Any correct Latin for the English counts: a different order or a synonym is not a mistake. Check each ending against the Vulgate’s." : ex.reference}</p>
+                    {part && <p className="mt-2 text-[13px] text-muted">{WHOLE_VERSE}</p>}
                     {s.answer && (
                       <p className="mt-3 border-t border-line pt-3 text-[13.5px] text-muted">
                         <span className="label mr-2">You wrote</span>
@@ -535,8 +551,11 @@ function Feedback({ s, everyWord, setEveryWord, asking, setAsking }: { s: Sessio
             )}
             {ex.reference && !write && (
               <div className="grid gap-x-4 sm:grid-cols-[6.5rem_1fr]">
-                <dt className="label pt-1">Reference</dt>
-                <dd className="text-muted">{ex.reference}</dd>
+                <dt className="label pt-1">{ex.verse ? "Whole verse" : "Reference"}</dt>
+                <dd className="text-muted">
+                  {ex.reference}
+                  {ex.verse && <span className="mt-1 block text-[13px]">{WHOLE_VERSE}</span>}
+                </dd>
               </div>
             )}
           </dl>

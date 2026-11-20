@@ -136,11 +136,6 @@ pub fn skill(id: &str) -> Option<&'static Skill> {
     SKILLS.iter().find(|s| s.id == id)
 }
 
-/// Name of a skill known at compile time; falls back to the id.
-pub fn skill_name_static(id: &'static str) -> &'static str {
-    skill(id).map(|s| s.name).unwrap_or(id)
-}
-
 pub fn skill_name(id: &str) -> &str {
     skill(id).map(|s| s.name).unwrap_or(id)
 }

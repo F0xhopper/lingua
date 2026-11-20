@@ -1,5 +1,5 @@
-//! A small database interface for the learner's data, with two drivers: SQLite (the terminal
-//! app, local development and tests) and Postgres (Supabase, for the web service).
+//! A small database interface for the learner's data, with two drivers: SQLite (local
+//! development and tests) and Postgres (Supabase, for the web service).
 //!
 //! Queries are written once in a subset of SQL both understand, with `?1`, `?2`, ... placeholders.
 //! By convention `?1` is always the user id in tables that belong to a learner.

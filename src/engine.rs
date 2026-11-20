@@ -4,12 +4,11 @@
 //! any lock, and folded in afterwards with `complete`.
 
 use crate::ai::{Ai, Composed, FocusPlan, Grade, PQuestion, PResult};
-use crate::app::{build_probe, close_enough, PLACEMENTS};
-use crate::learner::{self, Applied, Outcome, Recommendation, CONTRASTS};
+use crate::learner::{self, Applied, Outcome, Recommendation, Status, CONTRASTS};
 use crate::paths::{self, DAY};
 use crate::select;
 use crate::skills::{self, SKILLS};
-use crate::store::{Exercise, Scope, ScopeItem, Source, Store};
+use crate::store::{Exercise, Scope, ScopeItem, SkillState, Source, Store};
 use crate::vals;
 use anyhow::{bail, Result};
 use rand::Rng;
@@ -810,14 +809,7 @@ impl<'a> Engine<'a> {
                 s.ex = Some(ex);
                 reset_for_exercise(s, false);
                 s.new_words.clear();
-                s.probe = Some(Probe {
-                    word: p.word,
-                    question: p.question,
-                    options: p.options.iter().map(|o| o.to_string()).collect(),
-                    correct: p.correct,
-                    skill: p.skill.to_string(),
-                    chosen: None,
-                });
+                s.probe = Some(p);
                 s.phase = Phase::Probe;
                 return;
             }
@@ -1085,14 +1077,7 @@ impl<'a> Engine<'a> {
         let good = s.scores.last().copied().unwrap_or(0.0) >= 0.7 && !s.retry && !s.gave_up;
         if good && s.contrast.is_none() && s.mode != "write" && rand::thread_rng().gen::<f64>() < self.probe_rate {
             if let Some(p) = s.ex.as_ref().and_then(|ex| build_probe(ex, &states, &focus)) {
-                s.probe = Some(Probe {
-                    word: p.word,
-                    question: p.question,
-                    options: p.options.iter().map(|o| o.to_string()).collect(),
-                    correct: p.correct,
-                    skill: p.skill.to_string(),
-                    chosen: None,
-                });
+                s.probe = Some(p);
                 s.phase = Phase::Probe;
                 return;
             }
@@ -1863,7 +1848,11 @@ impl<'a> Engine<'a> {
                 "source": ex.source,
                 "id": ex.id,
                 "citation": ex.citation,
-                "context": if write { None } else { ex.context.clone() },
+                // The sentence before, when this one opens its verse or is the whole of it.
+                "context": if write || !ex.before.is_empty() { None } else { ex.context.clone() },
+                // The rest of the verse, when the sentence is only part of one: the English
+                // it is checked against is the whole verse's.
+                "verse": (!write && !(ex.before.is_empty() && ex.after.is_empty())).then(|| json!({"before": ex.before, "after": ex.after})),
                 "difficulty": ex.difficulty,
                 "words": words,
                 // The English to be put into Latin is the question, so it is shown from the start.
@@ -2507,4 +2496,123 @@ fn reset_for_exercise(s: &mut Session, retry: bool) {
     s.error = None;
     s.seq += 1;
     s.phase = Phase::Answering;
+}
+
+/// Where a learner may say they stand, with the ability each starts from.
+pub const PLACEMENTS: &[(&str, &str, f64)] = &[
+    ("New to Latin", "You know a few words and the idea of cases", 6.0),
+    ("Working through a primer", "You know the common endings and are meeting the subjunctive", 20.0),
+    ("Reading with help", "You can read simple Gospel passages with a dictionary", 40.0),
+    ("Comfortable reader", "You read the Gospels and want harder syntax", 62.0),
+];
+
+/// Lenient comparison for the correction step: most of the expected content words are present.
+pub fn close_enough(typed: &str, expected: &str) -> bool {
+    const SKIP: &[&str] = &["the", "a", "an", "and", "of", "to", "that", "is", "was", "be", "it", "in", "on", "or"];
+    let words = |s: &str| -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|w| !w.is_empty() && !SKIP.contains(w))
+            .map(String::from)
+            .collect()
+    };
+    let want = words(expected);
+    let got = words(typed);
+    if want.is_empty() {
+        return !got.is_empty();
+    }
+    // Compare on a short stem so "saying" matches "say" and "threatened" matches "threaten".
+    let stem = |w: &str| w.chars().take(4).collect::<String>();
+    let hits = want.iter().filter(|w| got.iter().any(|g| g == *w || (w.len() >= 4 && stem(g) == stem(w)))).count();
+    hits as f64 / want.len() as f64 >= 0.7
+}
+
+const CASES: [(&str, char, &str); 6] = [
+    ("Nominative", 'n', "case.nomacc"),
+    ("Accusative", 'a', "case.nomacc"),
+    ("Genitive", 'g', "case.gen"),
+    ("Dative", 'd', "case.dat"),
+    ("Ablative", 'b', "case.abl"),
+    ("Vocative", 'v', "case.voc"),
+];
+const TENSES: [(&str, char, &str); 6] = [
+    ("Present", 'p', "tense.present"),
+    ("Imperfect", 'i', "tense.imperfect"),
+    ("Future", 'f', "tense.future"),
+    ("Perfect", 'r', "tense.perfect"),
+    ("Pluperfect", 'l', "tense.pluperfect"),
+    ("Future perfect", 't', "tense.futperf"),
+];
+const MOODS: [(&str, char, &str); 5] = [
+    ("Indicative", 'i', "mood.subjunctive"),
+    ("Subjunctive", 's', "mood.subjunctive"),
+    ("Imperative", 'm', "mood.imperative"),
+    ("Infinitive", 'n', "mood.infinitive"),
+    ("Participle", 'p', "mood.participle"),
+];
+
+/// Build a quick question about one word, answered from the treebank without the model.
+pub fn build_probe(ex: &Exercise, states: &HashMap<String, SkillState>, focus: &[String]) -> Option<Probe> {
+    if ex.source != Source::Vulgate {
+        return None;
+    }
+    // (word index, kind, option index, skill)
+    let mut cands: Vec<(usize, u8, usize, &'static str)> = Vec::new();
+    for (i, w) in ex.words.iter().enumerate() {
+        let m: Vec<char> = w.morph.chars().collect();
+        if m.len() < 10 {
+            continue;
+        }
+        if w.pos == "V-" {
+            if matches!(m[3], 'i' | 's') {
+                if let Some(p) = TENSES.iter().position(|t| t.1 == m[2]) {
+                    cands.push((i, 1, p, TENSES[p].2));
+                }
+            }
+            if let Some(p) = MOODS.iter().position(|t| t.1 == m[3]) {
+                cands.push((i, 2, p, MOODS[p].2));
+            }
+        } else if matches!(w.pos.as_str(), "Nb" | "A-" | "Pp" | "Pd" | "Pr") {
+            if let Some(p) = CASES.iter().position(|t| t.1 == m[6]) {
+                cands.push((i, 0, p, CASES[p].2));
+            }
+        }
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    let weights: Vec<f64> = cands
+        .iter()
+        .map(|c| {
+            let mut w = match learner::status_now(states.get(c.3)) {
+                Status::Weak => 4.0,
+                Status::Rusty => 3.0,
+                Status::Shaky => 2.5,
+                Status::Untested => 2.0,
+                Status::Strong => 1.0,
+            };
+            if focus.iter().any(|f| f == c.3) {
+                w += 4.0;
+            }
+            w
+        })
+        .collect();
+    let total: f64 = weights.iter().sum();
+    let mut roll = rand::thread_rng().gen::<f64>() * total;
+    let mut pick = cands.len() - 1;
+    for (i, w) in weights.iter().enumerate() {
+        roll -= w;
+        if roll <= 0.0 {
+            pick = i;
+            break;
+        }
+    }
+    let (word, kind, correct, skill) = cands[pick];
+    let form = &ex.words[word].form;
+    let (question, options): (String, Vec<&str>) = match kind {
+        0 => (format!("In this sentence, what case is \"{form}\"?"), CASES.iter().map(|c| c.0).collect()),
+        1 => (format!("What tense is \"{form}\"?"), TENSES.iter().map(|c| c.0).collect()),
+        _ => (format!("What form of the verb is \"{form}\"?"), MOODS.iter().map(|c| c.0).collect()),
+    };
+    Some(Probe { word, question, options: options.into_iter().map(String::from).collect(), correct, skill: skill.to_string(), chosen: None })
 }

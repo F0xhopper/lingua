@@ -24,7 +24,10 @@ export interface ExerciseView {
   source: "v" | "g";
   id: number;
   citation: string;
+  /** The sentence before, when there is no more of the verse to show. */
   context: string | null;
+  /** The rest of the verse, when the sentence is only part of one. The reference is the whole verse's. */
+  verse?: { before: string[]; after: string[] } | null;
   difficulty: number;
   words: WordView[];
   /** When writing Latin: the English to put into Latin. */

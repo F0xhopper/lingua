@@ -140,7 +140,7 @@ fn a_new_learner_starts_at_the_bottom_and_is_given_a_plan() {
     // is offered beside it, once, for those who have Latin already.
     assert!(t.get("needs_placement").is_none(), "placement is never required");
     assert_eq!(t["welcome"], true);
-    assert_eq!(t["placements"].as_array().unwrap().len(), crate::app::PLACEMENTS.len());
+    assert_eq!(t["placements"].as_array().unwrap().len(), crate::engine::PLACEMENTS.len());
     assert!(!t["plan"].as_array().unwrap().is_empty());
     assert_eq!(s.ability(), Some(learner::START_LEVEL));
     assert_eq!((t["cefr"]["band"].clone(), t["cefr"]["provisional"].clone()), (json!("A1"), json!(true)));
@@ -1834,7 +1834,7 @@ fn the_placement_check_climbs_or_falls_and_leaves_no_record_but_the_level() {
             act(&s, 0.0, Action::Rate { rating: 1, missed: vec![] });
         }
     }
-    assert_eq!(s.ability(), Some(crate::app::PLACEMENTS[0].2));
+    assert_eq!(s.ability(), Some(crate::engine::PLACEMENTS[0].2));
 
     // Left half-way, it decides nothing.
     act(&s, 0.0, Action::Close);
@@ -1956,6 +1956,26 @@ fn any_step_of_the_plan_can_be_started_and_messages_point_somewhere() {
     act(&s, r, Action::Seen { guide: "reading".into() });
     let (_, v) = act(&s, r, Action::Seen { guide: "nonsense".into() });
     assert_eq!(v["seen"], json!(["reading"]));
+}
+
+#[test]
+fn a_sentence_that_is_part_of_a_verse_carries_the_rest_of_it() {
+    let Some(s) = store() else { return };
+    let load = |citation: &str, nth: i64| -> crate::store::Exercise {
+        let id: i64 = s.corpus.query_row("SELECT id FROM sentences WHERE citation=?1 ORDER BY id LIMIT 1 OFFSET ?2", rusqlite::params![citation, nth], |r| r.get(0)).unwrap();
+        s.load(Source::Vulgate, id).unwrap()
+    };
+    // The English is the whole verse's, so the whole verse is there to set beside it.
+    let last = load("John 11:39", 2);
+    assert_eq!(last.text, "quadriduanus enim est");
+    assert_eq!(last.before, ["dicit ei Martha soror eius qui mortuus fuerat", "Domine iam fetet"]);
+    assert!(last.after.is_empty());
+    let first = load("John 11:39", 0);
+    assert!(first.before.is_empty());
+    assert_eq!(first.after, ["Domine iam fetet", "quadriduanus enim est"]);
+    // A sentence that is the whole of its verse has nothing around it.
+    let whole = load("John 11:35", 0);
+    assert!(whole.before.is_empty() && whole.after.is_empty());
 }
 
 #[test]
@@ -2309,4 +2329,13 @@ fn a_new_construction_is_explained_once_and_sentences_bring_one_at_a_time() {
     assert_eq!(phase(&go(Action::Practise)), "answering");
     Engine::new(&s, false).set_settings(&json!({"explain_new": false})).unwrap();
     assert_eq!(Engine::new(&s, false).settings()["explain_new"], false);
+}
+
+#[test]
+fn correction_matching_is_lenient_but_not_blind() {
+    use crate::engine::close_enough;
+    assert!(close_enough("when they had heard this", "when they heard this"));
+    assert!(close_enough("he was saying", "was saying"));
+    assert!(!close_enough("who heard him", "when they heard this"));
+    assert!(!close_enough("he said", "he will come and destroy"));
 }

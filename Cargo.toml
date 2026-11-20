@@ -2,7 +2,7 @@
 name = "lingua"
 version = "0.1.0"
 edition = "2021"
-description = "Lingua: an adaptive Latin reading tutor built on the Vulgate New Testament, for the web and the terminal"
+description = "Lingua: an adaptive Latin reading tutor built on the Vulgate New Testament"
 license = "MIT"
 
 [dependencies]
@@ -18,7 +18,6 @@ quick-xml = "0.42"
 r2d2 = "0.8"
 r2d2_postgres = "0.18"
 rand = "0.8"
-ratatui = "0.30"
 rs-fsrs = "1.2"
 rusqlite = { version = "0.42", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

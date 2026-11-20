@@ -14,15 +14,11 @@ pub struct Config {
     pub effort: String,
     /// API key. If absent, `ANTHROPIC_API_KEY` is used.
     pub api_key: Option<String>,
-    /// Sentences per session.
-    pub session_length: usize,
-    /// Sentences per reading passage.
-    pub passage_length: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { model: "claude-opus-5-5".into(), tutor_model: "claude-sonnet-5-5".into(), effort: "medium".into(), api_key: None, session_length: 10, passage_length: 6 }
+        Config { model: "claude-opus-5-5".into(), tutor_model: "claude-sonnet-5-5".into(), effort: "medium".into(), api_key: None }
     }
 }
 
@@ -35,10 +31,6 @@ impl Config {
         if cfg.api_key.as_deref().map(str::is_empty).unwrap_or(true) {
             cfg.api_key = std::env::var("ANTHROPIC_API_KEY").ok().filter(|k| !k.is_empty());
         }
-        if cfg.session_length == 0 {
-            cfg.session_length = 10;
-        }
-        cfg.passage_length = cfg.passage_length.clamp(3, 12);
         cfg
     }
 }

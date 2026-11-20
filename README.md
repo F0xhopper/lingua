@@ -2,12 +2,7 @@
 
 A daily Latin reading tutor built on the Vulgate New Testament. It gives you a sentence or a passage, you translate or read it, and it works out what you understood, what you did not, and what to show you next. Words you look up or miss come back in fresh sentences on a spaced schedule.
 
-There are two ways to use it:
-
-- **The web app** (`web/`): Next.js, signs in with Supabase Auth, works on a phone or a computer, and keeps your progress in Supabase Postgres.
-- **The terminal app** (`lingua` with no arguments): the original interface, with progress in a local SQLite file.
-
-Both run on the same Rust core. Grading, composing and questions use the Claude API; everything else is computed locally from a sentence database.
+The web app (`web/`) is Next.js: it signs in with Supabase Auth, works on a phone or a computer, and keeps your progress in Supabase Postgres. Behind it is a Rust service. Grading, composing and questions use the Claude API; everything else is computed locally from a sentence database.
 
 ```
 web/ (Next.js)  ──/api──▶  lingua serve (Rust, axum)  ──▶  Supabase Postgres   learner data
@@ -149,7 +144,7 @@ In a sentence:
 ## Tests
 
 ```sh
-cargo test                                   # core, terminal app, API and sign-in; fails if the corpus has not been built
+cargo test                                   # core, API and sign-in; fails if the corpus has not been built
 TEST_DATABASE_URL=postgres://... cargo test web_tests   # the same web tests against Postgres
 cd web && pnpm test && pnpm lint && pnpm typecheck
 cd web && pnpm e2e                           # a real browser, desktop and phone sizes
@@ -172,7 +167,6 @@ src/select.rs   choosing the next sentence for each mode
 src/ai.rs       Claude API client and prompts
 src/engine.rs   the tutor as a state machine, for the web service
 src/server.rs   HTTP API, sign-in, per-learner locking
-src/app.rs      terminal interface state     src/ui.rs  terminal rendering
 web/            the Next.js app
 supabase/       database schema and local Supabase config
 ```
@@ -187,7 +181,6 @@ The data is downloaded at build time and is not part of this repository.
 
 ## Known limits
 
-- The terminal app (`src/app.rs`) has its own copy of the session loop, which predates the web engine (`src/engine.rs`). Both use the same learner model, but a change to how a session flows has to be made in both. The words glossed before a passage, reading on without questions, the explanation of a new construction and the parse that stores nothing are in the web app only.
 - Nothing has been run against the real model through the web app: grading, passage questions and the tutor are tested with canned replies. Do one live run of each before inviting anyone.
 - There is no monitoring or alerting. The API logs each request, refused sign-ins and failed model jobs to standard error; your host keeps those logs. Supabase takes database backups according to your plan.
 

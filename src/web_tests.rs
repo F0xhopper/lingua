@@ -2373,6 +2373,22 @@ fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_me
         assert!(unit.words.len() <= 26 && ids.windows(2).all(|w| w[1] == w[0] + 1), "{}", unit.text);
     }
 
+    // What stands around a sentence comes as words, to be opened freely, and the sentence
+    // before comes with as much of its English as does not give this one away.
+    let faith = s.load(Source::Vulgate, id("2 Thessalonians 3:2", 0)).unwrap();
+    assert_eq!(faith.text, "non enim omnium est fides");
+    assert_eq!(faith.lead.iter().map(|w| w.form.as_str()).collect::<Vec<_>>().join(" "), faith.context.clone().unwrap());
+    assert!(faith.lead.iter().all(|w| !w.parse.is_empty()));
+    let english = faith.lead_english.clone().unwrap();
+    assert!(english.starts_with("For the rest, brethren, pray for us") && !english.contains("faith"), "{english}");
+    let within = s.load(Source::Vulgate, id("John 11:39", 2)).unwrap();
+    assert_eq!(within.lead.len(), 11, "the earlier part of its own verse");
+    assert!(within.lead_english.is_none(), "whose English is this sentence's too");
+    let opening = s.load(Source::Vulgate, id("John 11:39", 0)).unwrap();
+    assert_eq!(opening.trail.iter().map(|w| w.form.as_str()).collect::<Vec<_>>().join(" "), "Domine iam fetet quadriduanus enim est");
+    let (unit, _) = s.load_unit(id("John 11:39", 2)).unwrap();
+    assert_eq!(unit.lead.len(), 8, "what is joined is not also shown around it");
+
     // Practice never sets a scrap that has nothing to be joined to.
     for _ in 0..40 {
         let sid = crate::select::pick_adaptive(&s, &[]).unwrap();

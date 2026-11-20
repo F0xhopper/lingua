@@ -28,6 +28,9 @@ interface Props {
   versal?: boolean;
   /** Mark the words whose meanings were given before the reading. */
   given?: boolean;
+  /** The text that stands before and after on the page, in grey: for the setting, not to be translated. */
+  lead?: WordView[];
+  trail?: WordView[];
 }
 
 /** The sentence as plain text: the words, joined as they are written. */
@@ -74,8 +77,39 @@ export function Listen({ text, className = "" }: { text: string; className?: str
  * A line of Latin whose words can be tapped. The chosen word's details appear in a strip
  * below the line, which works the same with a mouse and a thumb.
  */
-export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked, onPick, small, busy, sealed, versal, given }: Props) {
+export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked, onPick, small, busy, sealed, versal, given, lead = [], trail = [] }: Props) {
   const [open, setOpen] = useState<number | null>(null);
+  // A word of the surrounding text that has been opened: counted through the lead, then the trail.
+  const [around, setAround] = useState<number | null>(null);
+  const outside = around === null ? null : around < lead.length ? lead[around] : (trail[around - lead.length] ?? null);
+  const capital = (list: WordView[], i: number, form: string) =>
+    marks && (i === 0 || /[.?!]$/.test(list[i - 1].after ?? "")) ? form.charAt(0).toUpperCase() + form.slice(1) : form;
+  const grey = (list: WordView[], offset: number) =>
+    list.map((word, i) => (
+      <span key={`a${offset + i}`}>
+        <span
+          className="word"
+          role="button"
+          tabIndex={0}
+          data-around="true"
+          data-open={around === offset + i}
+          onClick={() => {
+            setOpen(null);
+            setAround(around === offset + i ? null : offset + i);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              (e.currentTarget as HTMLElement).click();
+            }
+          }}
+        >
+          {capital(list, i, word.form)}
+        </span>
+        {marks && word.after}
+        {word.glue ? "" : " "}
+      </span>
+    ));
   const { reading } = useReading();
   const interactive = Boolean(onGloss || onPick) || words.some((w) => w.gloss);
   const w = open !== null ? words[open] : null;
@@ -84,7 +118,8 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
 
   return (
     <div>
-      <p className={`${small ? "latin-sm" : "latin"} ${versal ? "versal" : ""}`} lang="la">
+      <p className={`${small ? "latin-sm" : "latin"} ${versal && lead.length === 0 ? "versal" : ""}`} lang="la">
+        {grey(lead, 0)}
         {words.map((word, i) => (
           <span key={i}>
             <span
@@ -101,6 +136,7 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
               onClick={() => {
                 if (!interactive) return;
                 if (onPick) return onPick(i);
+                setAround(null);
                 setOpen(open === i ? null : i);
               }}
               onKeyDown={(e) => {
@@ -111,14 +147,28 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
               }}
             >
               {/* A sentence begins with a capital, as printed editions have it. */}
-              {marks && (i === 0 || /[.?!]$/.test(words[i - 1].after ?? "")) ? word.form.charAt(0).toUpperCase() + word.form.slice(1) : word.form}
+              {capital(words, i, word.form)}
             </span>
             {marks && word.after}
             {word.glue ? "" : " "}
           </span>
         ))}
+        {trail.length > 0 && " "}
+        {grey(trail, lead.length)}
       </p>
       {reading.audio === "on" && words.length > 0 && <Listen text={plainText(words)} className="mt-1 -ml-2.5" />}
+
+      {outside && (
+        <div className="inset rise mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5" aria-live="polite">
+          <span className="serif text-[19px] italic" lang="la">{outside.form}</span>
+          <span className="min-w-0 flex-1 text-[13.5px]">
+            <span className="serif text-[16px]" lang="la">{headword(outside, macrons)}</span>
+            <span className="text-muted"> — {outside.gloss || "no gloss recorded"}</span>
+            <span className="mt-0.5 block text-[12.5px] text-muted">{outside.parse}</span>
+          </span>
+          <span className="w-full text-[12px] text-faint sm:w-auto">Not part of what you translate</span>
+        </div>
+      )}
 
       {w && open !== null && !onPick && (
         <div className="inset rise mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5" aria-live="polite">

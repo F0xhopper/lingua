@@ -37,6 +37,11 @@ export interface ExerciseView {
   reference: string | null;
   skills: string[] | null;
   new_words: number;
+  /** The text before and after the sentence on the page, as words that open freely. */
+  lead: WordView[];
+  trail: WordView[];
+  /** The English of the sentence before, where showing it does not give this one away. */
+  lead_english: string | null;
   /** New words whose meanings come with the sentence, at no cost. */
   given: { lemma: string; long: string; gloss: string }[];
 }

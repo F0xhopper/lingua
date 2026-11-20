@@ -84,6 +84,16 @@ pub struct Exercise {
     /// The other sentences of the same verse that follow.
     #[serde(default)]
     pub after: Vec<String>,
+    /// The words that stand in front of the sentence on the page: the earlier part of its
+    /// verse, or else the sentence before. Shown in grey, and never to be translated.
+    #[serde(default)]
+    pub lead: Vec<Word>,
+    /// The words that follow it in its verse.
+    #[serde(default)]
+    pub trail: Vec<Word>,
+    /// The English of the sentence before, where it can be shown without giving this one away.
+    #[serde(default)]
+    pub lead_english: Option<String>,
 }
 
 /// A sentence set for translation on its own has at least this many words, where its verse
@@ -525,13 +535,9 @@ impl Store {
         }
     }
 
-    fn load_vulgate(&self, id: i64) -> Result<Exercise> {
-        let (book_id, chapter, citation, text, reference, difficulty): (i64, i64, String, String, String, f64) = self
-            .corpus
-            .query_row("SELECT book_id, chapter, citation, text, reference, difficulty FROM sentences WHERE id=?1", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
-            })
-            .with_context(|| format!("sentence {id} not found"))?;
+    /// The words of one sentence, with their meanings, parses and the punctuation worked out
+    /// from the syntax.
+    fn sentence_words(&self, id: i64, reference: &str) -> Result<Vec<Word>> {
         let mut st = self.corpus.prepare("SELECT form, lemma, pos, morph, after, head_idx, relation FROM tokens WHERE sentence_id=?1 ORDER BY idx")?;
         let rows = st.query_map(params![id], |r| {
             Ok((
@@ -559,7 +565,7 @@ impl Store {
         }
         let toks: Vec<crate::punct::Tok> =
             words.iter().zip(&syntax).map(|(w, (head, relation))| crate::punct::Tok { lemma: &w.lemma, pos: &w.pos, morph: &w.morph, relation, head: *head }).collect();
-        let marks = crate::punct::punctuate(&toks, &reference);
+        let marks = crate::punct::punctuate(&toks, reference);
         drop(toks);
         let last = words.len().saturating_sub(1);
         for (i, (w, mark)) in words.iter_mut().zip(marks).enumerate() {
@@ -568,23 +574,59 @@ impl Store {
                 w.after = mark;
             }
         }
+        Ok(words)
+    }
+
+    fn load_vulgate(&self, id: i64) -> Result<Exercise> {
+        let (book_id, chapter, citation, text, reference, difficulty, verse_start): (i64, i64, String, String, String, f64, i64) = self
+            .corpus
+            .query_row("SELECT book_id, chapter, citation, text, reference, difficulty, verse_start FROM sentences WHERE id=?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            })
+            .with_context(|| format!("sentence {id} not found"))?;
+        let words = self.sentence_words(id, &reference)?;
         let mut st = self.corpus.prepare("SELECT skill FROM sentence_skills WHERE sentence_id=?1")?;
         let skills: Vec<String> = st.query_map(params![id], |r| r.get(0))?.flatten().collect();
-        let context: Option<String> = self
+        let prev: Option<(String, String, i64)> = self
             .corpus
-            .query_row("SELECT text FROM sentences WHERE id=?1 AND book_id=?2 AND chapter=?3", params![id - 1, book_id, chapter], |r| r.get(0))
+            .query_row("SELECT text, reference, verse_end FROM sentences WHERE id=?1 AND book_id=?2 AND chapter=?3", params![id - 1, book_id, chapter], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .optional()?;
+        let context = prev.as_ref().map(|p| p.0.clone());
         // The sentences that share this one's English: the rest of its verse, either side.
         let (mut before, mut after) = (Vec::new(), Vec::new());
         let mut st = self.corpus.prepare(
             "SELECT id, text FROM sentences WHERE id BETWEEN ?1 AND ?2 AND id<>?3 AND book_id=?4 AND chapter=?5 AND reference=?6 ORDER BY id",
         )?;
         let rest = st.query_map(params![id - 12, id + 12, id, book_id, chapter, reference], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        // The same text as words, so that what stands around the sentence can be opened too.
+        let (mut lead, mut trail) = (Vec::new(), Vec::new());
         for (other, text) in rest.flatten() {
-            if other < id { before.push(text) } else { after.push(text) }
+            let words = self.sentence_words(other, &reference)?;
+            if other < id {
+                before.push(text);
+                lead.extend(words);
+            } else {
+                after.push(text);
+                trail.extend(words);
+            }
         }
         drop(st);
-        Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id, before, after })
+        // With nothing earlier in its own verse, the sentence before stands in front of it, and
+        // its English with it, as far as that can be given without giving this sentence away.
+        let mut lead_english = None;
+        if let Some((_, theirs, verse_end)) = prev.filter(|_| before.is_empty()) {
+            lead = self.sentence_words(id - 1, &theirs)?;
+            lead_english = if verse_end < verse_start {
+                Some(theirs)
+            } else {
+                // Its English runs on into this sentence's verse: only what comes before that is shown.
+                theirs.strip_suffix(reference.as_str()).filter(|_| !reference.is_empty()).map(|e| e.trim().to_string())
+            }
+            .filter(|e| !e.is_empty());
+        }
+        Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id, before, after, lead, trail, lead_english })
     }
 
     /// The sentence as it is set for translation on its own. The treebank cuts a verse into
@@ -612,6 +654,7 @@ impl Store {
             }
             unit.difficulty = unit.difficulty.max(part.difficulty);
             unit.after = part.after;
+            unit.trail = part.trail;
         }
         Ok((unit, ids))
     }
@@ -690,7 +733,7 @@ impl Store {
         let words: Vec<Word> = serde_json::from_str(&r.s(4)).unwrap_or_default();
         let skills: Vec<String> = serde_json::from_str(&r.s(3)).unwrap_or_default();
         let citation = if topic.is_empty() { "Composed practice sentence".to_string() } else { format!("Composed practice sentence: {topic}") };
-        Ok(Exercise { source: Source::Generated, id, citation, text, reference: translation, words, skills, difficulty, context: None, book_id: 0, before: Vec::new(), after: Vec::new() })
+        Ok(Exercise { source: Source::Generated, id, citation, text, reference: translation, words, skills, difficulty, context: None, book_id: 0, before: Vec::new(), after: Vec::new(), lead: Vec::new(), trail: Vec::new(), lead_english: None })
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -142,6 +142,8 @@ export function Session({ s }: { s: SessionView }) {
   const hidden = write && (ex?.words.length ?? 0) === 0;
   // The sentence is only part of its verse: the rest is shown around it, in grey.
   const part = !write && !!ex?.verse;
+  // The surrounding text runs on with the sentence as one paragraph, in grey.
+  const around = !write && ((ex?.lead?.length ?? 0) > 0 || (ex?.trail?.length ?? 0) > 0);
 
   const primary: (() => void) | null = working
     ? null
@@ -185,6 +187,7 @@ export function Session({ s }: { s: SessionView }) {
             <li>Tap any word. <b>Meaning</b> and <b>Parse</b> show what it is; each costs a little of the score. A meaning also stores the word for review; a parse does not.</li>
             <li>A word that is new to you comes with its meaning, under the sentence, at no cost. It is stored to come back in a later sentence, unless it is too rare to be worth learning.</li>
             <li>A very short sentence is set together with the one beside it in the same verse, so that there is a whole thought to translate.</li>
+            <li>The grey Latin around your sentence is where it stands on the page. It is there for the sense, not to be translated: tap any grey word for its meaning, free.</li>
             <li><b>Not sure</b> stores the word without showing it, at no cost.</li>
             <li>Then give the English. Afterwards every word opens freely, and what you missed is tied to the exact Latin words.</li>
           </ul>
@@ -232,9 +235,12 @@ export function Session({ s }: { s: SessionView }) {
         <>
           <div className="leaf cited" data-cite={ex.citation}>
           <Citation s={s} />
-          {part && ex.verse!.before.length > 0 && <Around label="Earlier in this verse" lines={ex.verse!.before} />}
-          {!part && ex.context && (s.phase === "answering" || s.phase === "spot") && <Around label="The sentence before" lines={[ex.context]} />}
-          {(part || ex.context) && !write && (s.phase === "answering" || s.phase === "spot") && <div className="label mb-1">{placing ? "Read this" : "Translate this"}</div>}
+          {/* A sentence saved before the surrounding text came as words still shows it the old way. */}
+          {!around && part && ex.verse!.before.length > 0 && <Around label="Earlier in this verse" lines={ex.verse!.before} />}
+          {!around && !part && ex.context && (s.phase === "answering" || s.phase === "spot") && <Around label="The sentence before" lines={[ex.context]} />}
+          {(around || part || ex.context) && !write && (s.phase === "answering" || s.phase === "spot") && (
+            <div className="label mb-1">{around ? (placing ? "Read the part in dark ink" : "Translate the part in dark ink") : placing ? "Read this" : "Translate this"}</div>
+          )}
 
           {write && (
             <p className={hidden ? "text-[21px] font-medium leading-snug tracking-tight" : "mb-3 text-[14px] text-muted"}>
@@ -269,11 +275,19 @@ export function Session({ s }: { s: SessionView }) {
                 : undefined
             }
             given={s.phase === "answering"}
+            lead={ex.lead}
+            trail={ex.trail}
             onGloss={s.phase === "answering" && !placing ? (i) => act({ type: "gloss", word: i }) : undefined}
             onParse={s.phase === "answering" && !placing ? (i) => act({ type: "parse", word: i }) : undefined}
             onUnsure={s.phase === "answering" && !placing ? (i) => act({ type: "unsure", word: i }) : undefined}
           />}
-          {part && ex.verse!.after.length > 0 && <Around label="The verse goes on" lines={ex.verse!.after} after />}
+          {!around && part && ex.verse!.after.length > 0 && <Around label="The verse goes on" lines={ex.verse!.after} after />}
+          {ex.lead_english && (
+            <p className="mt-3 text-[13px] text-muted">
+              <span className="label mr-2">Before it, in English</span>
+              {ex.lead_english}
+            </p>
+          )}
           {s.phase === "answering" && ex.given.length > 0 && (
             <div className="mt-4 border-t border-line pt-3" aria-label="New words in this sentence">
               <div className="label mb-1">{ex.given.length === 1 ? "New word" : "New words"}</div>

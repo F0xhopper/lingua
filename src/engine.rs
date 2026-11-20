@@ -1832,6 +1832,7 @@ impl<'a> Engine<'a> {
         let known = &s.new_words;
         // The meanings of new words are given with the sentence, as a reader's margin gives them.
         let given = given_lemmas(s);
+        let around = |w: &crate::store::Word| json!({"form": w.form, "glue": w.glue, "after": w.after, "gloss": w.gloss, "lemma": w.lemma, "long": w.long, "parse": w.parse, "glossed": false, "unsure": false, "new": false});
         let exercise = s.ex.as_ref().filter(|_| s.phase != Phase::Card && s.phase != Phase::Summary).map(|ex| {
             let words: Vec<Value> = ex
                 .words
@@ -1878,6 +1879,11 @@ impl<'a> Engine<'a> {
                 // The rest of the verse, when the sentence is only part of one: the English
                 // it is checked against is the whole verse's.
                 "verse": (!write && !(ex.before.is_empty() && ex.after.is_empty())).then(|| json!({"before": ex.before, "after": ex.after})),
+                // The same, as words that open freely: what stands around the sentence is there
+                // to be understood, not to be worked out.
+                "lead": if write || (ex.before.is_empty() && !matches!(s.phase, Phase::Answering | Phase::Spot)) { Vec::new() } else { ex.lead.iter().map(around).collect::<Vec<_>>() },
+                "trail": if write { Vec::new() } else { ex.trail.iter().map(around).collect::<Vec<_>>() },
+                "lead_english": if write || !matches!(s.phase, Phase::Answering | Phase::Spot) { None } else { ex.lead_english.clone() },
                 "difficulty": ex.difficulty,
                 "words": words,
                 // The English to be put into Latin is the question, so it is shown from the start.

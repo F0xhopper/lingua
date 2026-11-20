@@ -1,5 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
+/** The words of the sentence itself, not the grey text that stands around it. */
+const MAIN = 'p.latin .word:not([data-around="true"])';
+
 /**
  * Start each test as a brand-new learner. The explanation of a construction on first
  * meeting is turned off unless a test asks for it, so that a session's steps are the same
@@ -58,7 +61,7 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   await practise(page);
 
   await expect(page).toHaveURL(/\/session$/);
-  const words = page.locator("p.latin .word");
+  const words = page.locator(MAIN);
   await expect(words.first()).toBeVisible();
   await expect(page.getByText("1 / 5")).toBeVisible();
   // The first time, how a sentence works is explained; once read, it is not shown again.
@@ -66,10 +69,21 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   await page.getByRole("button", { name: "Got it" }).click();
   await expect(page.getByRole("heading", { name: "How a sentence works" })).toHaveCount(0);
 
+  // The text around the sentence runs on with it in grey, and its words open freely.
+  const grey = page.locator('p.latin .word[data-around="true"]');
+  if ((await grey.count()) > 0) {
+    await expect(page.getByText("Translate the part in dark ink")).toBeVisible();
+    await grey.first().click();
+    await expect(page.getByText("Not part of what you translate")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Meaning" })).toHaveCount(0);
+    await grey.first().click();
+    await expect(page.getByText("Not part of what you translate")).toHaveCount(0);
+  }
+
   // Nothing is given away until asked for.
   await expect(page.getByText("Douay-Rheims")).toHaveCount(0);
   // A word that is new comes with its meaning already; any other is closed until asked for.
-  const closed = page.locator('p.latin .word:not([data-given="true"])');
+  const closed = page.locator(`${MAIN}:not([data-given="true"])`);
   await closed.first().click();
   await page.getByRole("button", { name: "Meaning" }).click();
   await expect(page.locator(".inset").getByText("—")).toBeVisible();
@@ -130,7 +144,7 @@ test("quick mode: read, reveal, mark a word and rate, through to the end of a se
     await page.getByRole("button", { name: "Show the translation" }).click();
     await expect(page.getByText("How well did you read it?")).toBeVisible();
     if (i === 0) {
-      await page.locator("p.latin .word").first().click();
+      await page.locator(MAIN).first().click();
       await expect(page.getByText("1 word marked.")).toBeVisible();
     }
     await page.getByRole("button", { name: /Fully/ }).click();
@@ -397,7 +411,7 @@ test("the tutor: asked from anywhere, answers as it writes, cites passages you c
 
   // A word hands its own question to the tutor.
   await panel.getByRole("button", { name: "Close the tutor" }).click();
-  await page.locator("p.latin .word").first().click();
+  await page.locator(MAIN).first().click();
   await page.getByRole("button", { name: "Ask tutor", exact: true }).click();
   await expect(panel.getByLabel("Your question for the tutor")).toHaveValue(/What is “.+” doing in this sentence\?/);
   await panel.getByRole("button", { name: "Close the tutor" }).click();
@@ -699,7 +713,7 @@ test("practise is one place: each way is explained, review shows what is due, an
   await expect(page.getByText("1 / 5")).toBeVisible();
   // Miss it, so that something is due.
   await page.getByRole("button", { name: "Show the translation" }).click();
-  await page.locator("p.latin .word").nth(1).click();
+  await page.locator(MAIN).nth(1).click();
   await page.getByRole("button", { name: /Lost/ }).click();
   await page.getByRole("button", { name: "End", exact: true }).click();
   await page.getByRole("link", { name: "Back to today" }).click();
@@ -731,7 +745,7 @@ test("writing Latin: the Latin is held back, the words can be asked for, and it 
   await page.getByLabel("Your Latin").press("Enter");
   // Now the Vulgate's own words are shown to compare with.
   await expect(page.getByText("The Vulgate has")).toBeVisible();
-  await expect(page.locator("p.latin .word").first()).toBeVisible();
+  await expect(page.locator(MAIN).first()).toBeVisible();
   await expect(page.getByText("How close was your Latin?")).toBeVisible();
   await page.getByRole("button", { name: /Partly/ }).click();
   await expect(page.getByText("You said: partly")).toBeVisible();
@@ -843,7 +857,7 @@ test("new words are glossed before a passage, reading on has no questions, and a
   const card = page.getByText("New in the next sentence");
   const shown = async () => ((await page.locator("p.latin").count()) > 0 ? ((await page.locator("p.latin").first().textContent()) ?? "") : "");
   for (let i = 0; i < 4; i++) {
-    await expect(card.or(page.locator("p.latin .word").first())).toBeVisible();
+    await expect(card.or(page.locator(MAIN).first())).toBeVisible();
     if (await card.isVisible()) break;
     const latin = await shown();
     await page.getByRole("button", { name: "Skip" }).click();
@@ -852,7 +866,7 @@ test("new words are glossed before a passage, reading on has no questions, and a
   await expect(page.getByText("New in the next sentence")).toBeVisible();
   await expect(page.locator("p.latin")).toHaveCount(0);
   await page.getByRole("button", { name: "Show the sentence" }).click();
-  await expect(page.locator("p.latin .word").first()).toBeVisible();
+  await expect(page.locator(MAIN).first()).toBeVisible();
 
   // After a sentence there is a verdict and a score, and no running level.
   await page.getByRole("button", { name: "Show answer" }).click();

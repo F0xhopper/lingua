@@ -40,11 +40,11 @@ export function Quill(p: P) {
   );
 }
 
-/** The tutor's mark: lines of text with a note beside them. */
-export function TutorMark({ size = 28 }: { size?: number }) {
+/** The tutor's mark: lines of text with a note beside them. `round` sets it in a circle, to sit inside a pill. */
+export function TutorMark({ size = 28, round = false }: { size?: number; round?: boolean }) {
   return (
     <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden>
-      <rect width="64" height="64" rx="20" fill="var(--vellum)" />
+      <rect width="64" height="64" rx={round ? 32 : 20} fill="var(--vellum)" />
       <path d="M17 25h18M17 34h18M17 43h11" fill="none" stroke="var(--ink)" strokeWidth="4" strokeLinecap="round" />
       <circle cx="45" cy="25" r="5" fill="var(--ink)" />
     </svg>

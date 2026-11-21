@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Home, Library, LogOut, Moon, MoreHorizontal, PenLine, Search, Settings, Sun, X } from "lucide-react";
-import { Logo, TutorMark } from "@/components/ornaments";
+import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Home, Library, LogOut, MessageCircleQuestion, Moon, MoreHorizontal, PenLine, Search, Settings, Sun, X } from "lucide-react";
+import { Logo } from "@/components/ornaments";
 import { Palette } from "@/components/palette";
 import { Shortcuts } from "@/components/shortcuts";
 import { Tutor } from "@/components/tutor";
@@ -215,9 +215,8 @@ function Frame({ children }: { children: ReactNode }) {
   return (
     <div className="window" data-tutor={tutor ? "open" : "closed"}>
       <aside className="rail">
-        <Link href="/" className="mb-6 flex items-center gap-2.5 px-1">
+        <Link href="/" className="mb-6 flex items-center px-1" aria-label="Lingua home">
           <Logo size={28} />
-          <span className="serif text-[25px] font-semibold leading-none tracking-tight">Lingua</span>
         </Link>
         <nav className="flex flex-col gap-1" aria-label="Study">
           {NAV.filter((n) => !n.foot).map((n) => entry(n, "nav"))}
@@ -249,9 +248,10 @@ function Frame({ children }: { children: ReactNode }) {
             <Logo size={28} />
           </Link>
           <div className="ml-auto flex items-center gap-1">
-            <button ref={tutorButton} className="btn btn-sm mr-1 !pl-1.5" onClick={() => (tutor ? closeTutor() : setTutor(true))} aria-label="Ask the Latin tutor" aria-pressed={tutor}>
-              <TutorMark size={26} />
-              <span className="hidden sm:inline">Ask tutor</span>
+            <button ref={tutorButton} className="ask mr-1" onClick={() => (tutor ? closeTutor() : setTutor(true))} aria-label="Ask the Latin tutor" aria-pressed={tutor} title="Ask the tutor (T)">
+              <MessageCircleQuestion size={17} strokeWidth={2} />
+              <span className="hidden sm:inline">Ask the tutor</span>
+              <span className="kbd">T</span>
             </button>
             <button className="btn btn-icon btn-quiet" onClick={() => setPalette(true)} aria-label="Search and commands" title="Search (⌘K)">
               <Search size={18} strokeWidth={1.9} />

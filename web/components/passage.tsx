@@ -17,15 +17,19 @@ export function Passage({ p }: { p: PassageView }) {
   const { act, busy } = useTutor();
   const working = busy !== null;
   const [answers, setAnswers] = useState<string[]>([]);
+  // Which question is on screen.
+  const [step, setStep] = useState(0);
   const [marked, setMarked] = useState<Set<number>>(new Set());
-  const [english, setEnglish] = useState(false);
 
   const reading = p.phase === "reading" || p.phase === "questions";
   const again = p.phase === "again";
   // After the questions, a sentence nobody asked about can still be marked as not followed.
   const unasked = p.phase === "results" ? p.sentences.filter((s) => !s.asked) : [];
   const markable = (i: number) => p.phase === "mark" || (p.phase === "results" && !p.sentences[i].asked);
-  const missed = p.results.filter((r) => r.result !== "correct").length;
+  // Sentences to translate after the questions: those whose answer is kept back, and any
+  // marked by hand, two at most. The rest is met again in the last read-through.
+  const missed = new Set(p.results.filter((r) => r.model === null).map((r) => r.sentence)).size;
+  const redo = Math.min(2, missed + marked.size);
   const toggle = (i: number) =>
     setMarked((m) => {
       const n = new Set(m);
@@ -53,8 +57,8 @@ export function Passage({ p }: { p: PassageView }) {
         <Guide id="reading" title="How reading works">
           <ul>
             <li>Read the passage through for its meaning. Do not translate it word by word.</li>
-            <li>Tap any word and <b>Look up</b> shows its meaning and its form. It is free here, and the word is added to your review words.</li>
-            <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : p.free ? "You are reading on: there are no questions, and the next passage follows this one for as long as you like." : "Afterwards you answer a few questions in English, or mark what you did not follow, and translate only those sentences. Then you read the passage once more, with its English to hand."}</li>
+            <li>Tap any word and <b>Look up</b> shows its meaning and its form. It is free here, and the word is added to your review words. Quicker: hold <b>Alt</b> and point at a word, or on a phone rest a finger on it.</li>
+            <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : p.free ? "You are reading on: there are no questions, and the next passage follows this one for as long as you like." : "Afterwards there is one question on the passage as a whole, and usually one on a detail. A detail you get wrong is translated in full. Then you read the passage once more, with its English."}</li>
           </ul>
         </Guide>
       )}
@@ -86,7 +90,7 @@ export function Passage({ p }: { p: PassageView }) {
                 busy={working}
                 onGloss={reading ? (wi) => act({ type: "p_gloss", pos: s.words[wi].pos! }) : undefined}
               />
-              {s.reference && (!again || english) && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
+              {s.reference && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
             </div>
           </div>
         ))}
@@ -114,35 +118,50 @@ export function Passage({ p }: { p: PassageView }) {
           </div>
         )}
 
-        {p.phase === "questions" && (
-          <Card left="Questions" right="Answer in English">
+        {p.phase === "questions" && p.questions[step] && (
+          // One question at a time: a later question is not there to give an earlier answer away.
+          <Card left={p.questions.length === 1 ? "A question" : `Question ${step + 1} of ${p.questions.length}`} right={p.questions[step].sentence === 0 ? "On the whole passage" : `On sentence ${p.questions[step].sentence}`}>
             <form
-              className="card-body space-y-5"
+              className="card-body space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
+                if (step + 1 < p.questions.length) return setStep(step + 1);
                 void act({ type: "p_answers", answers: p.questions.map((_, i) => answers[i] ?? "") });
               }}
             >
-              {p.questions.map((q, i) => (
-                <label key={i} className="block">
-                  <span className="mb-1.5 flex gap-2.5">
-                    <span className="label pt-1">{q.sentence}</span>
-                    <span>{q.question}</span>
-                  </span>
-                  <input
-                    className="field"
-                    value={answers[i] ?? ""}
-                    maxLength={600}
-                    autoFocus={i === 0}
-                    onChange={(e) => setAnswers((a) => Object.assign([...a], { [i]: e.target.value }))}
-                    placeholder="Your answer"
-                  />
-                </label>
-              ))}
+              <p className="font-medium">{p.questions[step].question}</p>
+              {p.questions[step].options.length > 0 ? (
+                <div className="grid gap-2" role="radiogroup" aria-label={p.questions[step].question}>
+                  {p.questions[step].options.map((o) => (
+                    <button
+                      key={o}
+                      type="button"
+                      role="radio"
+                      aria-checked={answers[step] === o}
+                      className="inset px-4 py-2.5 text-left text-[14px] transition-colors hover:bg-raised"
+                      style={answers[step] === o ? { background: "var(--primary)", color: "var(--ink)" } : undefined}
+                      onClick={() => setAnswers((a) => Object.assign([...a], { [step]: o }))}
+                    >
+                      {o}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <input
+                  key={step}
+                  className="field"
+                  value={answers[step] ?? ""}
+                  maxLength={600}
+                  autoFocus
+                  onChange={(e) => setAnswers((a) => Object.assign([...a], { [step]: e.target.value }))}
+                  placeholder="Your answer, in English"
+                  aria-label="Your answer, in English"
+                />
+              )}
               <div className="flex items-center justify-between gap-3">
                 <span className="text-[12.5px] text-faint">The Latin stays above: look back at it as much as you like.</span>
-                <button className="btn btn-primary" disabled={working}>
-                  Check my answers
+                <button className="btn btn-primary" disabled={working || (p.questions[step].options.length > 0 && !answers[step])}>
+                  {step + 1 < p.questions.length ? "Next question" : "Check"}
                 </button>
               </div>
             </form>
@@ -164,7 +183,7 @@ export function Passage({ p }: { p: PassageView }) {
               {p.results.map((r, i) => (
                 <div key={i} className="card card-body">
                   <div className="flex items-center justify-between gap-3">
-                    <span className="label">Sentence {r.sentence}</span>
+                    <span className="label">{r.sentence === 0 ? "The whole passage" : `Sentence ${r.sentence}`}</span>
                     <span className={`chip ${r.result === "correct" ? "chip-solid" : ""}`}>
                       {r.result === "correct" ? <Check size={12} /> : r.result === "partial" ? <Minus size={12} /> : <X size={12} />}
                       {RESULT[r.result]}
@@ -181,7 +200,7 @@ export function Passage({ p }: { p: PassageView }) {
                         <span className="label mr-2">Answer</span>
                         {r.model}
                       </p>
-                      <p className="mt-2 text-[13px] text-muted">{r.comment}</p>
+                      {r.comment && <p className="mt-2 text-[13px] text-muted">{r.comment}</p>}
                     </>
                   ) : (
                     <p className="mt-2 text-[13px] text-muted">The answer is kept back: you translate this sentence next, and see it then.</p>
@@ -191,15 +210,15 @@ export function Passage({ p }: { p: PassageView }) {
             </div>
             {unasked.length > 0 && (
               <p className="text-[13.5px] text-muted">
-                No question was asked about {unasked.length === 1 ? "sentence" : "sentences"} {unasked.map((s) => s.n).join(", ")}. If you did not follow {unasked.length === 1 ? "it" : "one"}, tap its number above and it will be translated too.
+                No question was asked about {unasked.length === 1 ? "sentence" : "sentences"} {unasked.map((s) => s.n).join(", ")}. If you did not follow {unasked.length === 1 ? "it" : "one"}, tap its number above. Two sentences at most are translated.
                 {marked.size > 0 && ` ${plural(marked.size, "sentence")} marked.`}
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="max-w-[52ch] text-[13.5px] text-muted">
-                {missed + marked.size === 0
-                  ? "You followed all of it. One more read through, and it is done."
-                  : `${plural(missed + marked.size, "sentence")} to translate in full, then the whole passage once more with its English.`}
+                {redo === 0
+                  ? "One more read through, with the English under each sentence, and it is done."
+                  : `${plural(redo, "sentence")} to translate, then the whole passage once more with its English.`}
               </span>
               <button className="btn btn-primary" onClick={() => act({ type: "p_finish", unsure: [...marked] })} disabled={working}>
                 Continue <ArrowRight size={15} />
@@ -211,11 +230,7 @@ export function Passage({ p }: { p: PassageView }) {
         {again && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="max-w-[52ch]">
-              <p className="text-[13.5px] text-muted">Read it through once more, now that you have worked through it. This is the reading that sticks. Every word opens freely, and nothing more is stored.</p>
-              <label className="mt-3 flex cursor-pointer items-center gap-2 text-[13.5px]">
-                <input type="checkbox" checked={english} onChange={(e) => setEnglish(e.target.checked)} className="accent-[var(--primary)]" />
-                Show the English under each sentence
-              </label>
+              <p className="text-[13.5px] text-muted">Read it through once more, now that you have worked through it, with the English under each sentence. This is the reading that sticks. Every word opens freely, and nothing more is stored.</p>
             </div>
             <button className="btn btn-primary btn-lg" onClick={() => act({ type: "p_done" })} disabled={working}>
               Done <ArrowRight size={15} />

@@ -97,6 +97,19 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
     await page.getByRole("button", { name: "Not sure" }).click();
     await expect(closed.nth(1)).toHaveAttribute("data-unsure", "true");
   }
+  // A quicker way with a mouse: holding Alt and pointing at a word looks it up, and its
+  // meaning then shows whenever it is pointed at.
+  if (!phone(page) && (await closed.count()) > 2) {
+    await closed.nth(1).click();
+    await closed.nth(2).hover();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.keyboard.down("Alt");
+    await expect(closed.nth(2)).toHaveAttribute("data-glossed", "true");
+    await page.keyboard.up("Alt");
+    await expect(closed.nth(2).getByRole("tooltip")).toContainText("—");
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  }
 
   // The answer is checked by the tutor: there is nothing to rate oneself.
   await page.getByLabel("Your translation").fill("my attempt at it");
@@ -198,10 +211,9 @@ test("reading: look a word up, mark what was not followed, and translate only th
   // It ends with the passage once more: the English is there to be shown, and every word opens.
   await expect(page.getByText("Once more, to finish")).toBeVisible();
   await expect(sentences).toHaveCount(4);
-  const english = page.locator(".leaf p.text-muted");
-  await expect(english).toHaveCount(0);
-  await page.getByLabel("Show the English under each sentence").check();
-  await expect(english).toHaveCount(4);
+  // The English is under each sentence, with nothing to switch on.
+  await expect(page.locator(".leaf p.text-muted")).toHaveCount(4);
+  await expect(page.getByLabel("Show the English under each sentence")).toHaveCount(0);
   await sentences.nth(2).locator(".word").first().click();
   await expect(page.locator(".inset").getByText("—")).toBeVisible();
   await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);

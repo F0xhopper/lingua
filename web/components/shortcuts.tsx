@@ -30,6 +30,7 @@ const GROUPS: { title: string; keys: { keys: string[]; then?: string[]; does: st
     keys: [
       { keys: ["]"], does: "Next sentence of the text on screen" },
       { keys: ["["], does: "Previous sentence" },
+      { keys: ["Alt"], does: "Hold and point at a word to look it up (on a phone, rest a finger on it)" },
       { keys: ["Enter"], does: "Continue, or send what you have typed" },
       { keys: ["Shift", "Enter"], does: "A new line in your answer" },
     ],

@@ -604,14 +604,14 @@ fn passage_questions_arrive_in_the_background_and_decide_what_is_translated() {
     let book = s.books().unwrap()[0].id;
     let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
     let Some(Job::Questions { seq, n, .. }) = job else { panic!("expected a questions job") };
-    assert_eq!(n, 3, "about three sentences in four are asked about");
+    assert_eq!(n, 1, "one question on a detail, beside the one on the whole passage");
     // The learner finishes reading before the questions are ready.
     let (_, v) = act_ai(&s, r, Action::PProceed);
     assert_eq!(v["passage"]["phase"], "reading");
     assert_eq!(v["passage"]["waiting"], true);
     let qs = vec![
-        PQuestion { question: "Who?".into(), sentence: 1, answer: "He".into() },
-        PQuestion { question: "What?".into(), sentence: 3, answer: "It".into() },
+        PQuestion { question: "Who?".into(), sentence: 1, answer: "He".into(), options: vec![] },
+        PQuestion { question: "What?".into(), sentence: 3, answer: "It".into(), options: vec![] },
     ];
     let v = complete(&s, r, Done::Questions { seq, res: Ok(qs) });
     assert_eq!(v["passage"]["phase"], "questions");
@@ -635,6 +635,91 @@ fn passage_questions_arrive_in_the_background_and_decide_what_is_translated() {
     assert_eq!(v["session"]["mode"], "passage");
     assert_eq!(v["session"]["target"], 2, "the sentence whose question was missed, and the one the learner was unsure of");
     assert!(v["passage"].is_null());
+}
+
+#[test]
+fn a_wrong_answer_on_a_passage_asks_for_one_translation_and_no_more() {
+    let Some((s, r)) = placed(1.0) else { return };
+    s.set_pref("passage_length", "6").unwrap();
+    let book = s.books().unwrap()[0].id;
+    let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
+    let Some(Job::Questions { seq, .. }) = job else { panic!("expected a questions job") };
+    let qs: Vec<PQuestion> = (1..=4).map(|n| PQuestion { question: format!("Q{n}?"), sentence: n, answer: format!("A{n}"), options: vec![] }).collect();
+    complete(&s, r, Done::Questions { seq, res: Ok(qs) });
+    act_ai(&s, r, Action::PProceed);
+    let (job, _) = act_ai(&s, r, Action::PAnswers { answers: vec!["a".into(); 4] });
+    let Some(Job::Check { seq, .. }) = job else { panic!("expected a checking job") };
+    let res = ["partial", "wrong", "wrong", "wrong"].iter().map(|x| PResult { result: x.to_string(), comment: "Why.".into() }).collect();
+    let v = complete(&s, r, Done::Checked { seq, res: Ok(res) });
+    // A partly right answer is told what was meant, and so is a miss beyond the first two:
+    // neither is translated. Only what is about to be translated keeps its answer back.
+    let shown: Vec<bool> = v["passage"]["results"].as_array().unwrap().iter().map(|x| x["model"].is_string()).collect();
+    assert_eq!(shown, vec![true, false, false, true]);
+    let english: Vec<bool> = v["passage"]["sentences"].as_array().unwrap().iter().take(4).map(|x| x["reference"].is_string()).collect();
+    assert_eq!(english, vec![true, false, false, true]);
+    let (_, v) = act_ai(&s, r, Action::PFinish { unsure: vec![4] });
+    assert_eq!(v["session"]["mode"], "passage");
+    assert!(v["session"]["target"].as_u64().unwrap() <= 2, "no more than two sentences are translated after a passage");
+    // A miss is shown and left: no correction, and no quick check even after a good answer.
+    assert_eq!(phase(&v), "answering", "no explanation of a construction comes first");
+    let (_, v) = answered(&s, r, 1, vec![]);
+    assert_eq!((phase(&v), v["session"]["has_fixes"].clone()), ("feedback", json!(false)));
+    let (_, v) = act(&s, r, Action::Next);
+    if phase(&v) == "answering" {
+        answered(&s, r, 4, vec![]);
+        let (_, v) = act(&s, r, Action::Next);
+        assert_ne!(phase(&v), "probe");
+    }
+    // Then the passage once more, with its English.
+    let v = Engine::new(&s, true).view(&State::load(&s));
+    assert_eq!(v["passage"]["phase"], "again");
+    assert!(v["passage"]["sentences"].as_array().unwrap().iter().all(|x| x["reference"].is_string()));
+}
+
+#[test]
+fn the_question_on_the_whole_passage_is_chosen_not_typed_and_needs_no_judge() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let book = s.books().unwrap()[0].id;
+    let pick = |answer: &str, options: &[&str]| PQuestion { question: "What happens?".into(), sentence: 0, answer: answer.into(), options: options.iter().map(|o| o.to_string()).collect() };
+    let detail = |n: i64| PQuestion { question: "Who?".into(), sentence: n, answer: "He".into(), options: vec!["x".into()] };
+
+    // What the model writes is put in order: one question on the whole passage, first, then
+    // the details asked for, one to a sentence. A malformed one is not asked.
+    let all = vec![detail(2), pick("A", &["A", "B", "C", "D"]), pick("E", &["E", "F", "G"]), detail(2), detail(9), detail(3)];
+    let qs = crate::ai::arrange_questions(all, 4, 1);
+    assert_eq!(qs.iter().map(|q| q.sentence).collect::<Vec<_>>(), vec![0, 2]);
+    assert!(qs[0].choice() && qs[0].options.len() == 4 && !qs[1].choice());
+    assert!(crate::ai::arrange_questions(vec![pick("Z", &["A", "B", "C"]), pick("A", &["A", "B"])], 4, 1).is_empty(), "the answer must be among at least three choices");
+
+    // With only the chosen question, the verdict is immediate: no judge, and nothing to translate.
+    let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
+    let Some(Job::Questions { seq, .. }) = job else { panic!("expected a questions job") };
+    let v = complete(&s, r, Done::Questions { seq, res: Ok(vec![qs[0].clone()]) });
+    act_ai(&s, r, Action::PProceed);
+    assert_eq!(v["passage"]["questions"][0]["options"].as_array().unwrap().len(), 4);
+    assert!(v["passage"]["questions"][0]["answer"].is_null());
+    let (job, v) = act_ai(&s, r, Action::PAnswers { answers: vec!["B".into()] });
+    assert!(job.is_none());
+    assert_eq!((v["passage"]["phase"].clone(), v["passage"]["results"][0]["result"].clone()), (json!("results"), json!("wrong")));
+    assert_eq!(v["passage"]["results"][0]["model"], "A", "the right choice is shown: there is no sentence to keep it back for");
+    let (_, v) = act_ai(&s, r, Action::PFinish { unsure: vec![] });
+    assert!(v["session"].is_null(), "a miss on the whole passage sends nothing back to be translated");
+    assert_eq!(v["passage"]["phase"], "again");
+    act(&s, r, Action::Close);
+
+    // With a detail as well, only the detail goes to the judge, and the verdicts come back in order.
+    let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
+    let Some(Job::Questions { seq, .. }) = job else { panic!("expected a questions job") };
+    complete(&s, r, Done::Questions { seq, res: Ok(qs.clone()) });
+    act_ai(&s, r, Action::PProceed);
+    let (job, _) = act_ai(&s, r, Action::PAnswers { answers: vec!["A".into(), "someone".into()] });
+    let Some(Job::Check { seq, qs: sent, answers, .. }) = job else { panic!("expected a checking job") };
+    assert_eq!((sent.len(), sent[0].sentence, answers), (1, 2, vec!["someone".to_string()]));
+    let v = complete(&s, r, Done::Checked { seq, res: Ok(vec![PResult { result: "wrong".into(), comment: "No.".into() }]) });
+    let results: Vec<&str> = v["passage"]["results"].as_array().unwrap().iter().map(|x| x["result"].as_str().unwrap()).collect();
+    assert_eq!(results, vec!["correct", "wrong"]);
+    let (_, v) = act_ai(&s, r, Action::PFinish { unsure: vec![] });
+    assert_eq!((v["session"]["mode"].clone(), v["session"]["target"].clone()), (json!("passage"), json!(1)));
 }
 
 #[test]
@@ -1670,7 +1755,7 @@ fn skipping_and_wrong_passage_answers_both_count_for_something() {
     let Some(Job::Questions { seq, sents, .. }) = job else { panic!() };
     let target = sents.iter().position(|e| !e.skills.is_empty()).unwrap();
     let skill = sents[target].skills[0].clone();
-    complete(&s, r, Done::Questions { seq, res: Ok(vec![PQuestion { question: "Who?".into(), sentence: target as i64 + 1, answer: "He".into() }]) });
+    complete(&s, r, Done::Questions { seq, res: Ok(vec![PQuestion { question: "Who?".into(), sentence: target as i64 + 1, answer: "He".into(), options: vec![] }]) });
     act_ai(&s, r, Action::PProceed);
     let (job, _) = act_ai(&s, r, Action::PAnswers { answers: vec!["no idea".into()] });
     let Some(Job::Check { seq, .. }) = job else { panic!() };
@@ -2224,30 +2309,39 @@ fn a_parse_stores_nothing_and_no_word_of_a_passage_is_open_until_asked_for() {
 fn questions_thin_out_while_they_are_answered_correctly_and_reading_on_has_none() {
     let Some((s, r)) = placed(0.0) else { return };
     let book = s.books().unwrap()[0].id;
-    // One passage, with every question answered as `result`. Returns how many were asked for.
+    // One passage, with every question answered as `result`. Returns how many questions on
+    // details were asked for, beside the one on the whole passage.
     let read = |result: &str| -> usize {
         let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
         let Some(Job::Questions { seq, n, .. }) = job else { panic!("expected a questions job") };
-        let qs: Vec<PQuestion> = (1..=n).map(|i| PQuestion { question: "Who?".into(), sentence: i as i64, answer: "He".into() }).collect();
+        let mut qs = vec![PQuestion { question: "What happens?".into(), sentence: 0, answer: "A".into(), options: vec!["A".into(), "B".into(), "C".into()] }];
+        qs.extend((1..=n).map(|i| PQuestion { question: "Who?".into(), sentence: i as i64, answer: "He".into(), options: vec![] }));
         complete(&s, r, Done::Questions { seq, res: Ok(qs) });
         act_ai(&s, r, Action::PProceed);
-        let (job, _) = act_ai(&s, r, Action::PAnswers { answers: vec!["He".into(); n] });
-        let Some(Job::Check { seq, .. }) = job else { panic!("expected a checking job") };
-        complete(&s, r, Done::Checked { seq, res: Ok(vec![PResult { result: result.into(), comment: "x".into() }; n]) });
+        let mut answers = vec![if result == "correct" { "A".to_string() } else { "B".to_string() }];
+        answers.extend(vec!["He".to_string(); n]);
+        let (job, _) = act_ai(&s, r, Action::PAnswers { answers });
+        match job {
+            Some(Job::Check { seq, .. }) => {
+                complete(&s, r, Done::Checked { seq, res: Ok(vec![PResult { result: result.into(), comment: "x".into() }; n]) });
+            }
+            _ => assert_eq!(n, 0, "only an answer in the learner's own words goes to the judge"),
+        }
         act_ai(&s, r, Action::PFinish { unsure: vec![] });
         act_ai(&s, r, Action::End);
         act_ai(&s, r, Action::PDone);
         act_ai(&s, r, Action::Close);
         n
     };
-    // Four sentences at this level: three questions to begin with.
-    assert_eq!((read("correct"), read("correct"), read("correct")), (3, 3, 3));
+    // One question on a detail to begin with, beside the one on the whole passage.
+    assert_eq!((read("correct"), read("correct"), read("correct")), (1, 1, 1));
     assert!((learner::question_share(&s) - 1.0 / 3.0).abs() < 1e-9);
-    assert_eq!(read("correct"), 2, "a third of the sentences, once the reader is plainly following");
-    // Missing them brings the checking back.
+    assert_eq!(read("correct"), 0, "only the question on the whole passage, once the reader is plainly following");
+    // Missing them brings the detail back.
     read("wrong");
     read("wrong");
-    assert_eq!(read("correct"), 3);
+    read("wrong");
+    assert_eq!(read("correct"), 1);
 
     // Reading on: no questions, nothing to translate, and the next passage follows at once.
     let before = s.bookmark(book).unwrap();

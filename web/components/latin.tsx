@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Square, Volume2 } from "lucide-react";
 import { useReading } from "@/lib/hooks";
 import { speak, stopSpeaking } from "@/lib/speak";
@@ -67,14 +67,76 @@ export function Listen({ text, className = "" }: { text: string; className?: str
   );
 }
 
+/** True while the Alt (Option) key is held down. */
+function useAlt(): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => e.key === "Alt" && setHeld(true);
+    const up = (e: KeyboardEvent) => e.key === "Alt" && setHeld(false);
+    const off = () => setHeld(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", off);
+    };
+  }, []);
+  return held;
+}
+
+/** How long a finger rests on a word before it is looked up. */
+const LONG_PRESS = 450;
+
+/** A word's meaning and form, in a small note over the word the pointer is on. */
+function Peek({ word, macrons }: { word: WordView; macrons: boolean }) {
+  return (
+    <span className="peek" role="tooltip" lang="en">
+      <span className="serif text-[15px]" lang="la">{headword(word, macrons)}</span>
+      <span className="text-muted"> — {word.gloss || "no gloss recorded"}</span>
+      {word.parse && <span className="mt-0.5 block text-[12px] text-muted">{word.parse}</span>}
+    </span>
+  );
+}
+
 /**
  * A line of Latin whose words can be tapped. The chosen word's details appear in a strip
  * below the line, which works the same with a mouse and a thumb.
+ *
+ * There is a quicker way to peek at a word, which looks it up just the same (so it is
+ * stored for review like any look-up): with a mouse, hold Alt and point at it; with a
+ * finger, rest on it. A word already looked up shows its meaning whenever it is pointed at.
  */
 export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, sealed, versal, lead = [], trail = [] }: Props) {
   const [open, setOpen] = useState<number | null>(null);
+  const { reading } = useReading();
+  const marks = reading.punctuation === "on";
+  const macrons = reading.macrons === "on";
   // A word of the surrounding text that has been opened: counted through the lead, then the trail.
   const [around, setAround] = useState<number | null>(null);
+  // The word the mouse is on: in the sentence, or (counted as above) in the text around it.
+  const [over, setOver] = useState<{ around: boolean; i: number } | null>(null);
+  const alt = useAlt();
+  const peeked = useRef<Set<number>>(new Set());
+  const press = useRef<{ timer: ReturnType<typeof setTimeout> | null; fired: boolean }>({ timer: null, fired: false });
+  const peek = (i: number) => {
+    if (!onGloss || busy || sealed || words[i]?.gloss !== null || peeked.current.has(i)) return false;
+    peeked.current.add(i);
+    onGloss(i);
+    return true;
+  };
+  // Alt held with the mouse on a closed word looks it up, whichever came first.
+  const target = alt && over && !over.around ? over.i : null;
+  useEffect(() => {
+    if (target !== null) peek(target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new word under the pointer, or Alt going down, asks
+  }, [target]);
+  const release = () => {
+    if (press.current.timer) clearTimeout(press.current.timer);
+    press.current.timer = null;
+  };
+  useEffect(() => release, []);
   const outside = around === null ? null : around < lead.length ? lead[around] : (trail[around - lead.length] ?? null);
   const capital = (list: WordView[], i: number, form: string) =>
     marks && (i === 0 || /[.?!]$/.test(list[i - 1].after ?? "")) ? form.charAt(0).toUpperCase() + form.slice(1) : form;
@@ -87,6 +149,8 @@ export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, se
           tabIndex={0}
           data-around="true"
           data-open={around === offset + i}
+          onPointerEnter={(e) => e.pointerType === "mouse" && setOver({ around: true, i: offset + i })}
+          onPointerLeave={() => setOver(null)}
           onClick={() => {
             setOpen(null);
             setAround(around === offset + i ? null : offset + i);
@@ -99,16 +163,14 @@ export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, se
           }}
         >
           {capital(list, i, word.form)}
+          {over?.around && over.i === offset + i && around !== offset + i && <Peek word={word} macrons={macrons} />}
         </span>
         {marks && word.after}
         {word.glue ? "" : " "}
       </span>
     ));
-  const { reading } = useReading();
   const interactive = Boolean(onGloss) || words.some((w) => w.gloss);
   const w = open !== null ? words[open] : null;
-  const marks = reading.punctuation === "on";
-  const macrons = reading.macrons === "on";
 
   return (
     <div>
@@ -126,8 +188,31 @@ export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, se
               data-error={errors?.has(i)}
               data-focus={focus?.has(i)}
               data-static={!interactive}
+              onPointerEnter={(e) => e.pointerType === "mouse" && setOver({ around: false, i })}
+              onPointerLeave={() => {
+                setOver(null);
+                release();
+              }}
+              onPointerDown={(e) => {
+                if (e.pointerType === "mouse") return;
+                press.current.fired = false;
+                release();
+                // A finger resting on a word looks it up and opens it.
+                press.current.timer = setTimeout(() => {
+                  if (peek(i)) {
+                    press.current.fired = true;
+                    setAround(null);
+                    setOpen(i);
+                  }
+                }, LONG_PRESS);
+              }}
+              onPointerUp={release}
+              onPointerCancel={release}
+              onContextMenu={(e) => press.current.fired && e.preventDefault()}
               onClick={() => {
                 if (!interactive) return;
+                // The tap that ends a long press has already done its work.
+                if (press.current.fired) return void (press.current.fired = false);
                 setAround(null);
                 setOpen(open === i ? null : i);
               }}
@@ -140,6 +225,7 @@ export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, se
             >
               {/* A sentence begins with a capital, as printed editions have it. */}
               {capital(words, i, word.form)}
+              {!sealed && word.gloss !== null && over && !over.around && over.i === i && open !== i && <Peek word={word} macrons={macrons} />}
             </span>
             {marks && word.after}
             {word.glue ? "" : " "}
@@ -176,7 +262,7 @@ export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, se
               {w.parse && <span className={`${w.gloss !== null ? "mt-0.5 block text-[12.5px]" : ""} text-muted`}>{w.parse}</span>}
             </span>
           ) : (
-            <span className="flex-1 text-[13px] text-faint">{onGloss ? "Look it up, or mark it and carry on." : ""}</span>
+            <span className="flex-1 text-[13px] text-faint">{onGloss ? "Look it up, or mark it and carry on. Quicker: hold Alt and point at a word, or rest a finger on it." : ""}</span>
           )}
           {onGloss && (
             <span className="flex flex-wrap gap-1.5">

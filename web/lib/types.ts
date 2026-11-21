@@ -139,7 +139,8 @@ export interface PassageView {
   phase: "reading" | "questions" | "checking" | "results" | "mark" | "again";
   /** `reference` is held back for a sentence that may still be translated. `asked` is true when a question was put about it. */
   sentences: { n: number; citation: string; words: WordView[]; reference: string | null; asked: boolean }[];
-  questions: { question: string; sentence: number }[];
+  /** `sentence` is 0 for the question on the whole passage. `options` are its choices; empty for one answered in words. */
+  questions: { question: string; sentence: number; options: string[] }[];
   /** The model answer and the comment come only with a right answer: otherwise they would give the sentence away. */
   results: { question: string; sentence: number; yours: string; model: string | null; result: "correct" | "partial" | "wrong"; comment: string | null }[];
   waiting: boolean;

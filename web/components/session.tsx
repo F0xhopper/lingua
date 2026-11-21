@@ -175,6 +175,7 @@ export function Session({ s }: { s: SessionView }) {
           <ul>
             <li>Translate the Latin in dark ink. The grey Latin around it is only there for the sense, and its words open freely.</li>
             <li>Nothing is shown until you ask. Tap a word and <b>Look up</b> shows its meaning and form, and adds it to your review words. It costs a little of the score, unless the word is one you have never met. <b>Not sure</b> adds it without showing it, at no cost.</li>
+            <li>Quicker: hold <b>Alt</b> and point at a word, or on a phone rest a finger on it. That is a look-up like any other.</li>
             <li>Then give the English. The tutor checks it, and ties what you missed to the exact Latin words.</li>
           </ul>
         </Guide>

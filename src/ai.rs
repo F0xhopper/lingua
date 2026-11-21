@@ -83,9 +83,49 @@ impl Composed {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PQuestion {
     pub question: String,
-    /// 1-based number of the sentence the answer is found in.
+    /// 1-based number of the sentence the answer is found in, or 0 for a question on the
+    /// passage as a whole.
     pub sentence: i64,
     pub answer: String,
+    /// The answers to choose from, when the question is not answered in the learner's own
+    /// words. One of them is `answer`.
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// Put what the model wrote into the shape the passage asks for: at most one question on
+/// the whole passage, first, with its choices in no telling order, and then up to `details`
+/// questions on single sentences. One that is malformed is dropped rather than asked.
+pub fn arrange_questions(all: Vec<PQuestion>, sentences: usize, details: usize) -> Vec<PQuestion> {
+    use rand::seq::SliceRandom;
+    let mut whole: Option<PQuestion> = None;
+    let mut rest: Vec<PQuestion> = Vec::new();
+    for mut q in all.into_iter().filter(|q| !q.question.trim().is_empty() && !q.answer.trim().is_empty()) {
+        if q.sentence == 0 {
+            q.options.dedup();
+            // The model tends to put the right answer first.
+            q.options.shuffle(&mut rand::thread_rng());
+            if whole.is_none() && q.options.len() >= 3 && q.options.contains(&q.answer) {
+                whole = Some(q);
+            }
+        } else if q.at().is_some_and(|i| i < sentences) && rest.len() < details && !rest.iter().any(|r| r.sentence == q.sentence) {
+            q.options.clear();
+            rest.push(q);
+        }
+    }
+    whole.into_iter().chain(rest).collect()
+}
+
+impl PQuestion {
+    /// Which sentence the question is about, counted from 0: none for one on the whole passage.
+    pub fn at(&self) -> Option<usize> {
+        usize::try_from(self.sentence - 1).ok()
+    }
+
+    /// True when the answer is chosen from a list, and so needs no judge.
+    pub fn choice(&self) -> bool {
+        !self.options.is_empty()
+    }
 }
 
 /// The verdict on one answer to a comprehension question.
@@ -159,11 +199,13 @@ const FOCUS_SYSTEM: &str = "You help configure a Latin reading tutor. The learne
 
 const ASK_SYSTEM: &str = "You are a Latin tutor answering one question from an adult learner about a sentence they have just translated in a tutor. You are given the sentence, a word-by-word analysis from a treebank, a reference translation, their translation and their question. Answer the question directly in plain prose, at most about 120 words, with no markdown, headings or bullet points. Refer to the Latin words themselves and explain forms by naming them and saying why they mean what they mean. If the question rests on a misunderstanding, correct it kindly and briefly.";
 
-const QUESTIONS_SYSTEM: &str = "You write reading-comprehension questions for an adult learning to read ecclesiastical Latin. They have just read a short passage of consecutive Latin sentences in a tutor, with the Latin still in front of them, and will answer in English. The questions decide which sentences they understood: a sentence whose question they answer wrongly is given back to them to translate in full.
+const QUESTIONS_SYSTEM: &str = "You write reading-comprehension questions for an adult learning to read ecclesiastical Latin. They have just read a short passage of consecutive Latin sentences in a tutor, with the Latin still in front of them. The questions are few, so that reading stays reading: one on the passage as a whole, and at most a couple on details.
 
-Write the questions in English. Each question targets one numbered sentence and must be answerable only by actually reading that sentence's Latin: ask about a concrete detail as the Latin words it (who does what to whom, when, where, why, with what, what someone is told to do), and choose details that turn on the grammar or a less common word, not on the gist. The learner often knows these stories well in English, so avoid anything that general knowledge of the Bible would answer, and prefer details where the Latin wording is specific. Do not quote Latin words in the question and do not give the answer away. Each question should have a short, definite answer.
+Write every question in English. Do not quote Latin words in a question and do not give an answer away, in that question or in another. The learner often knows these stories well in English, so nothing may be answerable from general knowledge of the Bible: ask what this Latin says.
 
-Spread the questions over different sentences, favouring the harder ones. Skip sentences that are too thin to ask about. For each question give the sentence number and a brief model answer.";
+First, exactly one question on the passage as a whole, with sentence 0. It tests whether the learner followed the thread from sentence to sentence: who is speaking to whom, what is asked for or refused, what happens and in what order, what reason is given. It must need more than one sentence to answer, and it asks one thing only: it is a quick check, not a summary. Give it four options, of which exactly one is right: put the right one, word for word, in answer as well. Each option is a few words, eight at most, and states that one thing; no option may retell the passage, because the learner may be asked to translate a sentence of it afterwards. The three wrong options must each be plausible to someone who skimmed, misread one key word or form, or relied on memory of the story; none may be absurd, all four are alike in length and style, and the right one must not stand out by its wording or share a phrase the others lack.
+
+Then the detail questions asked for, if any. Each targets one numbered sentence and must be answerable only by reading that sentence's Latin: a concrete detail as the Latin words it (who does what to whom, when, where, why, with what, what someone is told to do), turning on the grammar or a less common word, not on the gist. Prefer the harder sentences, and pass over one too thin to ask about, such as words that only introduce a speech. Do not ask about a sentence the whole-passage question turns on, and word a detail question so that it tells the learner nothing about the answer to that one. Each has a short, definite answer, given in answer; its options are an empty list. The learner answers these in their own words, and a sentence whose question they get wrong is given back to them to translate in full.";
 
 const CHECK_SYSTEM: &str = "You are checking a learner's answers to reading-comprehension questions about a short Latin passage they have just read. For each question you have the sentence it targets, the model answer and the learner's answer in English. Decide whether the learner understood the Latin of that sentence as far as the question tests it.
 
@@ -551,21 +593,26 @@ impl Ai {
         s
     }
 
-    /// Comprehension questions on a passage, each tied to one sentence.
+    /// Comprehension questions on a passage: one on the passage as a whole, answered by
+    /// choosing, and then `n` on details, each tied to one sentence and answered in words.
     pub fn passage_questions(&self, sents: &[Exercise], n: usize) -> Result<Vec<PQuestion>> {
         let schema = json!({
             "type": "object", "additionalProperties": false, "required": ["questions"],
             "properties": {"questions": {"type": "array", "items": {
-                "type": "object", "additionalProperties": false, "required": ["question", "sentence", "answer"],
-                "properties": {"question": {"type": "string"}, "sentence": {"type": "integer"}, "answer": {"type": "string"}}
+                "type": "object", "additionalProperties": false, "required": ["question", "sentence", "answer", "options"],
+                "properties": {"question": {"type": "string"}, "sentence": {"type": "integer"}, "answer": {"type": "string"}, "options": {"type": "array", "items": {"type": "string"}}}
             }}}
         });
-        let user = format!("{}<request>Write {n} questions, each on a different sentence.</request>", Self::describe_passage(sents));
+        let details = match n {
+            0 => "no detail questions".to_string(),
+            1 => "one detail question".to_string(),
+            n => format!("{n} detail questions, each on a different sentence"),
+        };
+        let user = format!("{}<request>Write the question on the whole passage, and {details}.</request>", Self::describe_passage(sents));
         let text = self.call(QUESTIONS_SYSTEM, &user, Some(schema), "medium", 8000)?;
         let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the questions: {e}"))?;
-        let mut qs: Vec<PQuestion> = serde_json::from_value(v["questions"].clone()).map_err(|e| anyhow!("Could not read the questions: {e}"))?;
-        qs.retain(|q| q.sentence >= 1 && q.sentence as usize <= sents.len() && !q.question.trim().is_empty());
-        qs.truncate(n);
+        let all: Vec<PQuestion> = serde_json::from_value(v["questions"].clone()).map_err(|e| anyhow!("Could not read the questions: {e}"))?;
+        let qs = arrange_questions(all, sents.len(), n);
         if qs.is_empty() {
             bail!("No questions were written.");
         }

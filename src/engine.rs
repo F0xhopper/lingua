@@ -170,6 +170,20 @@ impl Passage {
         }
         None
     }
+    /// The sentences to be translated after the questions: those whose question was answered
+    /// wrongly, in order, and no more than `PASSAGE_REDO` of them. A partly right answer
+    /// is not one.
+    fn to_redo(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for (q, r) in self.questions().iter().zip(&self.results) {
+            // A question on the whole passage points at no one sentence to translate.
+            let Some(i) = q.at() else { continue };
+            if r.result == "wrong" && i < self.sents.len() && !out.contains(&i) && out.len() < PASSAGE_REDO {
+                out.push(i);
+            }
+        }
+        out
+    }
     fn questions(&self) -> &[PQuestion] {
         match &self.questions {
             Some(Ok(q)) => q,
@@ -429,6 +443,8 @@ pub struct Engine<'a> {
     pub explain_new: bool,
 }
 
+/// The most sentences of a passage translated after it: reading is not to turn into a test.
+const PASSAGE_REDO: usize = 2;
 /// The most constructions explained on first meeting in one session.
 const INTROS_PER_SESSION: usize = 2;
 
@@ -757,7 +773,7 @@ impl<'a> Engine<'a> {
         // A sentence set on its own is joined with its neighbours where it is too slight to
         // stand alone. One read in its place in a book or a passage is left as it is, and so
         // is one being put into Latin.
-        let joined = source == Source::Vulgate && !matches!(s.mode.as_str(), "placement" | "write" | "passage" | "readthrough");
+        let joined = source == Source::Vulgate && !matches!(s.mode.as_str(), "placement" | "write" | "readthrough");
         let loaded = if joined { self.store.load_unit(id) } else { self.store.load(source, id).map(|ex| (ex, vec![id])) };
         match loaded {
             Ok((ex, ids)) => {
@@ -808,7 +824,7 @@ impl<'a> Engine<'a> {
     /// its own merits: a drill has its own card, and a check or an exercise in writing is
     /// not the place. A learner placed up the scale is not told what a genitive is.
     fn new_construction(&self, mode: &str, ex: &Exercise) -> Option<&'static skills::Skill> {
-        if !self.explain_new || ex.source != Source::Vulgate || !matches!(mode, "adaptive" | "review" | "passage" | "readthrough") {
+        if !self.explain_new || ex.source != Source::Vulgate || !matches!(mode, "adaptive" | "review" | "readthrough") {
             return None;
         }
         let states = self.store.skill_states();
@@ -1060,6 +1076,9 @@ impl<'a> Engine<'a> {
                 // What is corrected is an English rendering, so there is nothing to redo
                 // after writing Latin: the corrected Latin is shown instead.
                 _ if s.mode == "write" => {}
+                // A sentence from a passage is translated once and left: the passage is
+                // about to be read again with its English.
+                _ if s.mode == "passage" => {}
                 Some(g) if g.score < 80 => {
                     for e in g.errors.iter().filter(|e| !e.latin.trim().is_empty() && !e.should_be.trim().is_empty()).take(2) {
                         let tokens = e.token_indices.iter().filter(|i| **i >= 0 && (**i as usize) < ex.words.len()).map(|i| *i as usize).collect();
@@ -1095,7 +1114,7 @@ impl<'a> Engine<'a> {
         let Some(s) = st.session.as_mut() else { return };
         let good = s.scores.last().copied().unwrap_or(0.0) >= 0.7 && !s.retry && !s.gave_up;
         // The last sentence ends the session: a check after it would come when the count says done.
-        if good && s.done < s.target && s.contrast.is_none() && s.mode != "write" && rand::thread_rng().gen::<f64>() < self.probe_rate {
+        if good && s.done < s.target && s.contrast.is_none() && !matches!(s.mode.as_str(), "write" | "passage") && rand::thread_rng().gen::<f64>() < self.probe_rate {
             if let Some(p) = s.ex.as_ref().and_then(|ex| build_probe(ex, &states, &focus)) {
                 s.probe = Some(p);
                 s.phase = Phase::Probe;
@@ -1138,12 +1157,12 @@ impl<'a> Engine<'a> {
         let seq = st.pseq;
         let reread = again.is_some();
         let ask = self.ai_on && !reread && !free;
-        // About three sentences in four get a question to begin with: enough that little goes
-        // unchecked, without turning the reading into an examination. The share falls to a
-        // half and then a third while the questions keep being answered correctly.
+        // Reading stays reading: one question on the passage as a whole, answered by
+        // choosing, and one on a detail (two in a long passage), answered in words. While
+        // the questions keep being answered correctly the detail is dropped.
         let share = learner::question_share(self.store);
-        let asked = ((sents.len() as f64 * share).ceil() as usize).clamp(if share > 0.4 { 2 } else { 1 }, 6).min(sents.len());
-        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: asked });
+        let details = if share <= 0.4 { 0 } else if sents.len() >= 8 { 2 } else { 1 };
+        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: details });
         st.session = None;
         st.passage = Some(Passage {
             book_id,
@@ -1245,7 +1264,7 @@ impl<'a> Engine<'a> {
                 }
             } else {
                 for (q, r) in p.questions().iter().zip(&p.results) {
-                    let ex = &p.sents[q.sentence as usize - 1];
+                    let Some(ex) = q.at().and_then(|i| p.sents.get(i)) else { continue };
                     if r.result == "correct" {
                         credit_words(ex, 0.5);
                         for k in &ex.skills {
@@ -1283,13 +1302,26 @@ impl<'a> Engine<'a> {
             let _ = self.start_passage(st, p.book_id, None, true);
             return;
         }
-        let mut to_translate: Vec<usize> = stumbles.iter().copied().filter(|i| *i < n).collect();
+        // The first few of what was not followed, in the order given: the rest is met
+        // again in the last read-through, with its English.
+        let mut to_translate: Vec<usize> = Vec::new();
+        // A slight sentence is set with its neighbours, so two that would be set together
+        // are translated once.
+        let mut covered: Vec<i64> = Vec::new();
+        for i in stumbles.iter().copied().filter(|i| *i < n) {
+            let id = p.sents[i].id;
+            if to_translate.len() < PASSAGE_REDO && !covered.contains(&id) {
+                covered.extend(self.store.load_unit(id).map(|(_, ids)| ids).unwrap_or_else(|_| vec![id]));
+                to_translate.push(i);
+            }
+        }
+        to_translate.sort();
         // With no questions to answer, the learner's own marking is all there is. One of the
         // sentences they said they followed is picked to translate, as a check on that.
         let mut spot = None;
         if p.results.is_empty() && !p.reread {
-            let followed: Vec<usize> = (0..n).filter(|i| !to_translate.contains(i)).collect();
-            if !followed.is_empty() {
+            let followed: Vec<usize> = (0..n).filter(|i| !stumbles.contains(i) && !covered.contains(&p.sents[*i].id)).collect();
+            if !followed.is_empty() && to_translate.len() < PASSAGE_REDO {
                 let pick = followed[rand::thread_rng().gen_range(0..followed.len())];
                 spot = Some(pick);
                 to_translate.push(pick);
@@ -1620,11 +1652,18 @@ impl<'a> Engine<'a> {
                 }
                 let n = p.questions().len();
                 p.answers = (0..n).map(|i| answers.get(i).map(|a| a.trim().chars().take(600).collect()).unwrap_or_default()).collect();
-                p.phase = PPhase::Checking;
-                p.since = paths::now();
                 st.pseq += 1;
                 p.seq = st.pseq;
-                return Ok(Some(Job::Check { seq: p.seq, sents: p.sents.clone(), qs: p.questions().to_vec(), answers: p.answers.clone() }));
+                // Only answers given in the learner's own words need a judge.
+                let (qs, typed): (Vec<PQuestion>, Vec<String>) = p.questions().iter().zip(&p.answers).filter(|(q, _)| !q.choice()).map(|(q, a)| (q.clone(), a.clone())).unzip();
+                if qs.is_empty() {
+                    p.results = merge_results(p, Vec::new());
+                    p.phase = PPhase::Results;
+                    return Ok(None);
+                }
+                p.phase = PPhase::Checking;
+                p.since = paths::now();
+                return Ok(Some(Job::Check { seq: p.seq, sents: p.sents.clone(), qs, answers: typed }));
             }
             Action::PMark { sentences } => {
                 if st.passage.as_ref().map(|p| p.phase) == Some(PPhase::Mark) {
@@ -1639,11 +1678,15 @@ impl<'a> Engine<'a> {
                 if p.phase != PPhase::Results {
                     return Ok(None);
                 }
-                let mut v: Vec<usize> =
-                    p.questions().iter().zip(&p.results).filter(|(_, r)| r.result != "correct").map(|(q, _)| q.sentence as usize - 1).collect();
-                v.extend(unsure.into_iter().filter(|i| *i < p.sents.len()));
-                v.sort();
-                v.dedup();
+                // What is translated first: the sentences whose questions were missed, then
+                // any the learner says they did not follow.
+                let mut v = p.to_redo();
+                let wrong = p.questions().iter().zip(&p.results).filter(|(_, r)| r.result == "wrong").filter_map(|(q, _)| q.at());
+                for i in wrong.chain(unsure).filter(|i| *i < p.sents.len()) {
+                    if !v.contains(&i) {
+                        v.push(i);
+                    }
+                }
                 self.finish_passage(st, v);
             }
             Action::PDone => {
@@ -1746,7 +1789,7 @@ impl<'a> Engine<'a> {
                 }
                 match res {
                     Ok(r) => {
-                        p.results = r;
+                        p.results = merge_results(p, r);
                         p.phase = PPhase::Results;
                     }
                     Err(e) => {
@@ -1928,15 +1971,12 @@ impl<'a> Engine<'a> {
 
     fn passage_view(&self, p: &Passage) -> Value {
         let again = p.phase == PPhase::Again;
-        // After the questions, the English is shown only for sentences that were understood.
+        // After the questions, the English is shown for the sentences that were asked about.
         // One that is about to be translated keeps its English back, so that translating it
         // is a test of the Latin and not of memory; so does one that was never asked about,
         // which the learner may still say they did not follow.
-        let verdict = |i: usize| -> Option<bool> {
-            let mut asked = p.questions().iter().zip(&p.results).filter(|(q, _)| q.sentence as usize == i + 1).peekable();
-            asked.peek()?;
-            Some(asked.all(|(_, r)| r.result == "correct"))
-        };
+        let redo = p.to_redo();
+        let asked = |i: usize| p.questions().iter().zip(&p.results).any(|(q, _)| q.sentence as usize == i + 1);
         let mut pos = 0usize;
         let sents: Vec<Value> = p
             .sents
@@ -1960,24 +2000,24 @@ impl<'a> Engine<'a> {
                         v
                     })
                     .collect();
-                let understood = p.phase == PPhase::Results && verdict(i) == Some(true);
+                let understood = p.phase == PPhase::Results && asked(i) && !redo.contains(&i);
                 json!({
                     "n": i + 1, "citation": ex.citation, "words": words,
                     "reference": (again || understood).then(|| ex.reference.clone()),
                     // True when a question was asked about this sentence.
-                    "asked": p.phase == PPhase::Results && verdict(i).is_some(),
+                    "asked": p.phase == PPhase::Results && asked(i),
                 })
             })
             .collect();
-        let questions: Vec<Value> = p.questions().iter().map(|q| json!({"question": q.question, "sentence": q.sentence})).collect();
+        let questions: Vec<Value> = p.questions().iter().map(|q| json!({"question": q.question, "sentence": q.sentence, "options": q.options})).collect();
         let results: Vec<Value> = p
             .questions()
             .iter()
             .zip(&p.results)
             .enumerate()
             .map(|(i, (q, r))| {
-                // The right answer to a question that was missed would give the sentence away.
-                let right = r.result == "correct";
+                // The right answer would give away a sentence that is about to be translated.
+                let right = q.at().is_none_or(|i| !redo.contains(&i));
                 json!({"question": q.question, "sentence": q.sentence, "yours": p.answers.get(i), "model": right.then(|| q.answer.clone()),
                        "result": r.result, "comment": right.then(|| r.comment.clone())})
             })
@@ -2480,6 +2520,23 @@ fn lemmas_at(ex: Option<&Exercise>, idx: &BTreeSet<usize>) -> Vec<String> {
         }
     }
     out
+}
+
+/// The verdict on every question of a passage, in order: a chosen answer is right or wrong
+/// by what was chosen, and the rest take the judge's verdicts as they come.
+fn merge_results(p: &Passage, judged: Vec<PResult>) -> Vec<PResult> {
+    let mut judged = judged.into_iter();
+    p.questions()
+        .iter()
+        .zip(&p.answers)
+        .map(|(q, a)| {
+            if q.choice() {
+                PResult { result: if *a == q.answer { "correct" } else { "wrong" }.into(), comment: String::new() }
+            } else {
+                judged.next().unwrap_or(PResult { result: "wrong".into(), comment: String::new() })
+            }
+        })
+        .collect()
 }
 
 fn reset_for_exercise(s: &mut Session, retry: bool) {

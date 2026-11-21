@@ -224,9 +224,6 @@ export function Session({ s }: { s: SessionView }) {
           {/* A sentence saved before the surrounding text came as words still shows it the old way. */}
           {!around && part && ex.verse!.before.length > 0 && <Around label="Earlier in this verse" lines={ex.verse!.before} />}
           {!around && !part && ex.context && (s.phase === "answering" || s.phase === "spot") && <Around label="The sentence before" lines={[ex.context]} />}
-          {(around || part || ex.context) && !write && (s.phase === "answering" || s.phase === "spot") && (
-            <div className="label mb-1">{around ? (placing ? "Read the part in dark ink" : "Translate the part in dark ink") : placing ? "Read this" : "Translate this"}</div>
-          )}
 
           {write && (
             <p className={hidden ? "text-[21px] font-medium leading-snug tracking-tight" : "mb-3 text-[14px] text-muted"}>
@@ -256,12 +253,6 @@ export function Session({ s }: { s: SessionView }) {
             onUnsure={s.phase === "answering" && !placing ? (i) => act({ type: "unsure", word: i }) : undefined}
           />}
           {!around && part && ex.verse!.after.length > 0 && <Around label="The verse goes on" lines={ex.verse!.after} after />}
-          {ex.lead_english && (
-            <p className="mt-3 text-[13px] text-muted">
-              <span className="label mr-2">Before it, in English</span>
-              {ex.lead_english}
-            </p>
-          )}
           {s.phase === "answering" && ex.given.length > 0 && (
             <div className="mt-4 border-t border-line pt-3" aria-label="New words in this sentence">
               <div className="label mb-1">{ex.given.length === 1 ? "New word" : "New words"}</div>

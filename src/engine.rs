@@ -1899,7 +1899,6 @@ impl<'a> Engine<'a> {
                 // to be understood, not to be worked out.
                 "lead": if write || (ex.before.is_empty() && !matches!(s.phase, Phase::Answering | Phase::Spot)) { Vec::new() } else { ex.lead.iter().map(around).collect::<Vec<_>>() },
                 "trail": if write { Vec::new() } else { ex.trail.iter().map(around).collect::<Vec<_>>() },
-                "lead_english": if write || !matches!(s.phase, Phase::Answering | Phase::Spot) { None } else { ex.lead_english.clone() },
                 "difficulty": ex.difficulty,
                 "words": words,
                 // The English to be put into Latin is the question, so it is shown from the start.

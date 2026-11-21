@@ -72,7 +72,8 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   // The text around the sentence runs on with it in grey, and its words open freely.
   const grey = page.locator('p.latin .word[data-around="true"]');
   if ((await grey.count()) > 0) {
-    await expect(page.getByText("Translate the part in dark ink")).toBeVisible();
+    await expect(page.getByText("Translate the part in dark ink")).toHaveCount(0);
+    await expect(page.getByText("Before it, in English")).toHaveCount(0);
     await grey.first().click();
     await expect(page.getByText("Not part of what you translate")).toBeVisible();
     await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);

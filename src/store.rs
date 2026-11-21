@@ -91,9 +91,6 @@ pub struct Exercise {
     /// The words that follow it in its verse.
     #[serde(default)]
     pub trail: Vec<Word>,
-    /// The English of the sentence before, where it can be shown without giving this one away.
-    #[serde(default)]
-    pub lead_english: Option<String>,
 }
 
 /// Words that leave a sentence hanging when it ends on one: the treebank has cut it off
@@ -598,19 +595,19 @@ impl Store {
     }
 
     fn load_vulgate(&self, id: i64) -> Result<Exercise> {
-        let (book_id, chapter, citation, text, reference, difficulty, verse_start): (i64, i64, String, String, String, f64, i64) = self
+        let (book_id, chapter, citation, text, reference, difficulty): (i64, i64, String, String, String, f64) = self
             .corpus
-            .query_row("SELECT book_id, chapter, citation, text, reference, difficulty, verse_start FROM sentences WHERE id=?1", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            .query_row("SELECT book_id, chapter, citation, text, reference, difficulty FROM sentences WHERE id=?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .with_context(|| format!("sentence {id} not found"))?;
         let words = self.sentence_words(id, &reference)?;
         let mut st = self.corpus.prepare("SELECT skill FROM sentence_skills WHERE sentence_id=?1")?;
         let skills: Vec<String> = st.query_map(params![id], |r| r.get(0))?.flatten().collect();
-        let prev: Option<(String, String, i64)> = self
+        let prev: Option<(String, String)> = self
             .corpus
-            .query_row("SELECT text, reference, verse_end FROM sentences WHERE id=?1 AND book_id=?2 AND chapter=?3", params![id - 1, book_id, chapter], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            .query_row("SELECT text, reference FROM sentences WHERE id=?1 AND book_id=?2 AND chapter=?3", params![id - 1, book_id, chapter], |r| {
+                Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
         let context = prev.as_ref().map(|p| p.0.clone());
@@ -633,20 +630,11 @@ impl Store {
             }
         }
         drop(st);
-        // With nothing earlier in its own verse, the sentence before stands in front of it, and
-        // its English with it, as far as that can be given without giving this sentence away.
-        let mut lead_english = None;
-        if let Some((_, theirs, verse_end)) = prev.filter(|_| before.is_empty()) {
+        // With nothing earlier in its own verse, the sentence before stands in front of it.
+        if let Some((_, theirs)) = prev.filter(|_| before.is_empty()) {
             lead = self.sentence_words(id - 1, &theirs)?;
-            lead_english = if verse_end < verse_start {
-                Some(theirs)
-            } else {
-                // Its English runs on into this sentence's verse: only what comes before that is shown.
-                theirs.strip_suffix(reference.as_str()).filter(|_| !reference.is_empty()).map(|e| e.trim().to_string())
-            }
-            .filter(|e| !e.is_empty());
         }
-        Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id, before, after, lead, trail, lead_english })
+        Ok(Exercise { source: Source::Vulgate, id, citation, text, reference, words, skills, difficulty, context, book_id, before, after, lead, trail })
     }
 
     /// The sentence as it is set for translation on its own. The treebank cuts a verse into
@@ -760,7 +748,7 @@ impl Store {
         let words: Vec<Word> = serde_json::from_str(&r.s(4)).unwrap_or_default();
         let skills: Vec<String> = serde_json::from_str(&r.s(3)).unwrap_or_default();
         let citation = if topic.is_empty() { "Composed practice sentence".to_string() } else { format!("Composed practice sentence: {topic}") };
-        Ok(Exercise { source: Source::Generated, id, citation, text, reference: translation, words, skills, difficulty, context: None, book_id: 0, before: Vec::new(), after: Vec::new(), lead: Vec::new(), trail: Vec::new(), lead_english: None })
+        Ok(Exercise { source: Source::Generated, id, citation, text, reference: translation, words, skills, difficulty, context: None, book_id: 0, before: Vec::new(), after: Vec::new(), lead: Vec::new(), trail: Vec::new() })
     }
 
     #[allow(clippy::too_many_arguments)]

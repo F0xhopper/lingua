@@ -205,14 +205,14 @@ fn answers_stay_hidden_until_the_learner_has_committed() {
     assert!(ex["reference"].is_null(), "no translation before an answer");
     assert!(ex["skills"].is_null());
     for w in ex["words"].as_array().unwrap() {
-        // Only a word that is new to the learner comes with its meaning and its form.
-        assert!(w["new"] == true || (w["parse"].is_null() && w["gloss"].is_null() && w["lemma"].is_null()));
+        // Every word is closed, a new one too, until it is asked for.
+        assert!(w["parse"].is_null() && w["gloss"].is_null() && w["lemma"].is_null());
     }
     // Looking a word up shows that word only.
     let (_, v) = act(&s, r, Action::Gloss { word: 0 });
     let words = v["session"]["exercise"]["words"].as_array().unwrap();
     assert!(words[0]["gloss"].is_string() && words[0]["parse"].is_string(), "the meaning and the form come together");
-    assert!(words.iter().skip(1).all(|w| w["gloss"].is_null() || w["new"] == true));
+    assert!(words.iter().skip(1).all(|w| w["gloss"].is_null()));
     let (_, v) = act(&s, r, Action::Parse { word: 1 });
     assert!(v["session"]["exercise"]["words"][1]["parse"].is_string());
     // Without the model an answer cannot be checked: the learner is told, and nothing is shown.
@@ -270,7 +270,7 @@ fn looked_up_tapped_and_unsure_words_are_all_stored_for_review() {
     let (_, v) = act(&s, r, Action::Unsure { word: 1 });
     assert_eq!(v["session"]["exercise"]["words"][1]["unsure"], true);
     // Marking a word unsure does not reveal it.
-    assert!(v["session"]["exercise"]["words"][1]["gloss"].is_null() || v["session"]["exercise"]["words"][1]["new"] == true);
+    assert!(v["session"]["exercise"]["words"][1]["gloss"].is_null());
     let lemma = |i: usize| lemma_at(&s, i);
     let (a, b, c) = (lemma(0), lemma(1), lemma(n - 1));
     answered(&s, r, 3, vec![n - 1]);
@@ -2179,50 +2179,45 @@ async fn reminders_are_set_for_the_learners_own_address_and_sent_only_with_the_s
 // ---------------------------------------------------------------- help, new words, new grammar, reading on
 
 #[test]
-fn a_parse_stores_nothing_and_new_words_are_glossed_before_a_passage() {
+fn a_parse_stores_nothing_and_no_word_of_a_passage_is_open_until_asked_for() {
     let Some(s) = store() else { return };
     let r = 0.0;
     let book = s.books().unwrap()[0].id;
     let (_, v) = act(&s, r, Action::Read { book_id: Some(book) });
-    // A beginner's passage has words they are not taken to know: their meanings come first.
-    let new = v["passage"]["new_words"].as_array().unwrap().clone();
-    assert!(!new.is_empty() && new.len() <= 12, "{} glossed beforehand", new.len());
-    assert!(new.iter().all(|w| !w["gloss"].as_str().unwrap().is_empty()));
+    // No meanings come before the reading, however new the words are to a beginner.
+    assert!(v["passage"]["new_words"].is_null());
     let words: Vec<Value> = v["passage"]["sentences"].as_array().unwrap().iter().flat_map(|x| x["words"].as_array().unwrap().clone()).collect();
-    let given = words.iter().find(|w| w["new"] == true).expect("a word glossed beforehand");
-    assert!(given["gloss"].is_string(), "it opens freely in the text too");
-    let closed = words.iter().find(|w| w["new"] == false && w["gloss"].is_null()).expect("a word still closed");
-    let pos = closed["pos"].as_u64().unwrap() as usize;
+    assert!(words.iter().all(|w| w["gloss"].is_null() && w["parse"].is_null()), "every word is closed");
+    let pos = words[0]["pos"].as_u64().unwrap() as usize;
+    let lemma = State::load(&s).passage.unwrap().sents[0].words[0].lemma.clone();
 
     // Asking for the parse shows the parse and nothing else, and stores nothing.
     let (_, v) = act(&s, r, Action::PParse { pos });
     let w = v["passage"]["sentences"].as_array().unwrap().iter().flat_map(|x| x["words"].as_array().unwrap().clone()).find(|w| w["pos"] == pos).unwrap();
     assert!(w["parse"].is_string() && w["gloss"].is_null());
     assert_eq!(s.lemmas_tracked(), 0);
-    // Asking for the meaning stores the word, as before.
+    // Asking for the meaning stores the word.
     act(&s, r, Action::PGloss { pos });
     assert_eq!(s.lemmas_tracked(), 1);
 
-    // Followed or not, a word whose meaning was given is not counted as shown to be known.
+    // Followed or not, a word whose meaning was asked for is not counted as shown to be known.
     act(&s, r, Action::PProceed);
     act(&s, r, Action::PMark { sentences: vec![] });
-    let lemma = new[0]["lemma"].as_str().unwrap();
-    assert_eq!(s.scalar("SELECT count(*) FROM vocab WHERE user_id=?1 AND lemma=?2", vals![lemma]), 0);
-    assert!(s.scalar("SELECT count(*) FROM vocab WHERE user_id=?1", vals![]) > 0, "the other words are credited");
+    assert_eq!(s.scalar("SELECT ok FROM vocab WHERE user_id=?1 AND lemma=?2", vals![lemma]), 0);
+    assert!(s.scalar("SELECT count(*) FROM vocab WHERE user_id=?1 AND ok > 0", vals![]) > 0, "the other words are credited");
     act(&s, r, Action::Close);
 
     // In a sentence a parse costs what a meaning costs, and again stores nothing.
     act(&s, r, Action::Practise);
     let (_, v) = act(&s, r, Action::Parse { word: 0 });
     let w = &v["session"]["exercise"]["words"][0];
-    assert!(w["parse"].is_string() && (w["gloss"].is_null() || w["new"] == true));
+    assert!(w["parse"].is_string() && w["gloss"].is_null());
     assert_eq!(w["glossed"], false);
-    let looked_up = s.tracked_words().into_iter().map(|w| w.lemma).collect::<Vec<_>>();
-    let given = v["session"]["exercise"]["given"].as_array().unwrap().iter().map(|g| g["lemma"].as_str().unwrap().to_string()).filter(|l| !s.rare(l) && !looked_up.contains(l)).count() as i64;
+    let paid = !State::load(&s).session.unwrap().free.contains(&lemma_at(&s, 0));
     answered(&s, r, 4, vec![]);
-    assert_eq!(s.lemmas_tracked(), 1 + given, "the word looked up in the passage, and new words that came with their meanings");
+    assert_eq!(s.lemmas_tracked(), 1, "only the word looked up in the passage: a parse stores nothing, and nothing is stored unasked");
     let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 AND mode='adaptive' ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
-    assert!((score - 0.95).abs() < 1e-9, "{score}");
+    assert!((score - if paid { 0.95 } else { 1.0 }).abs() < 1e-9, "{score}");
 }
 
 #[test]
@@ -2338,7 +2333,7 @@ fn correction_matching_is_lenient_but_not_blind() {
 }
 
 #[test]
-fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_meanings() {
+fn a_slight_sentence_is_set_with_its_neighbours_and_a_new_word_is_free_to_look_up() {
     let Some((s, r)) = placed(0.0) else { return };
     let id = |citation: &str, nth: i64| -> i64 { s.corpus.query_row("SELECT id FROM sentences WHERE citation=?1 ORDER BY id LIMIT 1 OFFSET ?2", rusqlite::params![citation, nth], |r| r.get(0)).unwrap() };
 
@@ -2396,24 +2391,27 @@ fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_me
     crate::learner::lapse_lemma(&s, "quadriduanus").unwrap();
     assert_eq!(s.lemmas_tracked(), 0);
 
-    // A new word comes with its meaning, at no cost, and is stored to come back.
+    // A new word is closed like any other. Looking it up costs nothing, since there was
+    // nothing to recall, and puts it into review.
     let mut found = None;
     for _ in 0..30 {
         let (_, v) = act(&s, r, Action::Practise);
-        let given: Vec<String> = v["session"]["exercise"]["given"].as_array().unwrap().iter().map(|g| g["lemma"].as_str().unwrap().to_string()).collect();
-        if let Some(l) = given.iter().find(|l| !s.rare(l)) {
-            assert!(v["session"]["exercise"]["given"][0]["gloss"].as_str().is_some_and(|g| !g.is_empty()));
-            let w = v["session"]["exercise"]["words"].as_array().unwrap().iter().find(|w| w["lemma"] == l.as_str()).expect("its meaning is open in the sentence");
-            assert!(w["gloss"].is_string() && w["glossed"] == false);
-            found = Some(l.clone());
+        assert!(v["session"]["exercise"]["given"].is_null(), "no meanings come with the sentence");
+        let sess = State::load(&s).session.unwrap();
+        let words = sess.ex.unwrap().words;
+        if let Some(i) = words.iter().position(|w| sess.free.contains(&w.lemma) && !s.rare(&w.lemma)) {
+            assert!(v["session"]["exercise"]["words"][i]["gloss"].is_null());
+            found = Some((i, words[i].lemma.clone()));
             break;
         }
         act(&s, r, Action::Close);
     }
-    let lemma = found.expect("a sentence with a new word");
+    let (i, lemma) = found.expect("a sentence with a new word");
+    let (_, v) = act(&s, r, Action::Gloss { word: i });
+    assert!(v["session"]["exercise"]["words"][i]["gloss"].is_string());
     answered(&s, r, 4, vec![]);
     let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
-    assert!((score - 1.0).abs() < 1e-9, "a meaning that was given costs nothing: {score}");
+    assert!((score - 1.0).abs() < 1e-9, "looking up a word never met costs nothing: {score}");
     assert!(s.tracked(&lemma), "and the word is stored for review");
     assert_eq!(s.scalar("SELECT ok FROM vocab WHERE user_id=?1 AND lemma=?2", vals![lemma.clone()]), 0, "it was not shown to be known");
 }

@@ -16,7 +16,6 @@ export interface WordView {
   parse: string | null;
   glossed: boolean;
   unsure?: boolean;
-  new?: boolean;
   pos?: number;
 }
 
@@ -40,8 +39,6 @@ export interface ExerciseView {
   /** The text before and after the sentence on the page, as words that open freely. */
   lead: WordView[];
   trail: WordView[];
-  /** New words whose meanings come with the sentence, at no cost. */
-  given: { lemma: string; long: string; gloss: string }[];
 }
 
 /** Where a message points, when it tells the learner to go somewhere. */
@@ -150,8 +147,6 @@ export interface PassageView {
   /** Reading on: no questions, and the next passage follows this one. */
   free: boolean;
   lookups: number;
-  /** Words the learner is not taken to know, with their meanings, given before the reading. */
-  new_words: { lemma: string; long: string; gloss: string }[];
 }
 
 export interface TutorView {

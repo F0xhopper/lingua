@@ -22,8 +22,6 @@ interface Props {
   sealed?: boolean;
   /** Enlarge the first letter, as at the head of a manuscript paragraph. */
   versal?: boolean;
-  /** Mark the words whose meanings were given before the reading. */
-  given?: boolean;
   /** The text that stands before and after on the page, in grey: for the setting, not to be translated. */
   lead?: WordView[];
   trail?: WordView[];
@@ -73,7 +71,7 @@ export function Listen({ text, className = "" }: { text: string; className?: str
  * A line of Latin whose words can be tapped. The chosen word's details appear in a strip
  * below the line, which works the same with a mouse and a thumb.
  */
-export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, sealed, versal, given, lead = [], trail = [] }: Props) {
+export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, sealed, versal, lead = [], trail = [] }: Props) {
   const [open, setOpen] = useState<number | null>(null);
   // A word of the surrounding text that has been opened: counted through the lead, then the trail.
   const [around, setAround] = useState<number | null>(null);
@@ -124,7 +122,6 @@ export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, se
               tabIndex={interactive ? 0 : undefined}
               data-open={open === i}
               data-glossed={word.glossed}
-              data-given={given && word.new && !word.glossed}
               data-unsure={word.unsure}
               data-error={errors?.has(i)}
               data-focus={focus?.has(i)}

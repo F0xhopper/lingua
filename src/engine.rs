@@ -113,9 +113,9 @@ pub struct Session {
     pub fixes_done: bool,
     pub learned: Vec<String>,
     pub new_words: Vec<String>,
-    /// The new words whose meanings are shown with the sentence, at no cost.
+    /// The words in the sentence never met before: looking one of them up costs nothing.
     #[serde(default)]
-    pub given: Vec<String>,
+    pub free: Vec<String>,
     /// Words put into the review schedule during this session.
     pub stored: Vec<String>,
     /// When the current wait for the model began (grading, or a question).
@@ -154,11 +154,6 @@ pub struct Passage {
     /// When the passage was opened, or its answers sent for checking.
     #[serde(default)]
     pub since: i64,
-    /// Words in the passage the learner is not taken to know, whose meanings are given
-    /// before the reading. They cost nothing and are not stored, and reading them here is
-    /// no evidence that they are known.
-    #[serde(default)]
-    pub pre: Vec<String>,
     /// Reading on: no questions and nothing to translate, one passage after another.
     #[serde(default)]
     pub free: bool,
@@ -434,8 +429,6 @@ pub struct Engine<'a> {
     pub explain_new: bool,
 }
 
-/// The most words glossed before a passage.
-const NEW_WORDS_SHOWN: usize = 12;
 /// The most constructions explained on first meeting in one session.
 const INTROS_PER_SESSION: usize = 2;
 
@@ -596,7 +589,7 @@ impl<'a> Engine<'a> {
             fixes_done: false,
             learned: Vec::new(),
             new_words: Vec::new(),
-            given: Vec::new(),
+            free: Vec::new(),
             stored: Vec::new(),
             waiting_since: 0,
             place: None,
@@ -776,9 +769,9 @@ impl<'a> Engine<'a> {
                 // Words are only flagged as new where the Latin is in front of the learner to read.
                 let flag = source == Source::Vulgate && !matches!(s.mode.as_str(), "placement" | "write");
                 s.new_words = if flag { select::unknown_words(self.store, &lemmas) } else { Vec::new() };
-                // A word never met before is given its meaning with the sentence. One already
-                // in review is not: recalling it is the review.
-                s.given = s.new_words.iter().filter(|l| ex.words.iter().any(|w| &w.lemma == *l && !w.gloss.is_empty()) && !self.store.tracked(l)).cloned().collect();
+                // A word never met before costs nothing to look up. One already in review
+                // does: recalling it is the review.
+                s.free = s.new_words.iter().filter(|l| ex.words.iter().any(|w| &w.lemma == *l && !w.gloss.is_empty()) && !self.store.tracked(l)).cloned().collect();
                 let spot = s.contrast.as_deref().and_then(learner::contrast).map(|c| {
                     let has_a = ex.skills.iter().any(|k| k == c.a);
                     Probe {
@@ -847,7 +840,7 @@ impl<'a> Engine<'a> {
                 s.ex = Some(ex);
                 reset_for_exercise(s, false);
                 s.new_words.clear();
-                s.given.clear();
+                s.free.clear();
                 s.probe = Some(p);
                 s.phase = Phase::Probe;
                 return;
@@ -878,9 +871,11 @@ impl<'a> Engine<'a> {
 
     /// What the help taken costs the score. Asking for a parse is help with the grammar and
     /// costs the same as a meaning, but it says nothing about whether the word is known.
+    /// A word never met before costs nothing to look up: there was nothing to recall.
     fn help_penalty(s: &Session) -> f64 {
         let helped: BTreeSet<usize> = s.glossed.union(&s.parsed).copied().collect();
-        (0.05 * lemmas_at(s.ex.as_ref(), &helped).len() as f64).min(0.25)
+        let paid = lemmas_at(s.ex.as_ref(), &helped).into_iter().filter(|l| !s.free.contains(l)).count();
+        (0.05 * paid as f64).min(0.25)
     }
 
     fn submit(&self, st: &mut State, text: &str) -> Option<Job> {
@@ -1030,18 +1025,9 @@ impl<'a> Engine<'a> {
         self.finish_attempt(st, out, "{\"gave_up\":true}");
     }
 
-    fn finish_attempt(&self, st: &mut State, mut out: Outcome, detail: &str) {
+    fn finish_attempt(&self, st: &mut State, out: Outcome, detail: &str) {
         let Some(s) = st.session.as_mut() else { return };
         let Some(ex) = s.ex.clone() else { return };
-        // A word whose meaning was given with the sentence was not shown to be known. It
-        // costs nothing, and it comes back for review like any other new word.
-        if !out.retry {
-            for l in given_lemmas(s) {
-                if !out.missed.contains(&l) {
-                    out.missed.push(l);
-                }
-            }
-        }
         match learner::apply(self.store, &ex, &s.mode, &s.answer, detail, &out) {
             Ok(a) => {
                 for w in &a.learned {
@@ -1158,18 +1144,6 @@ impl<'a> Engine<'a> {
         let share = learner::question_share(self.store);
         let asked = ((sents.len() as f64 * share).ceil() as usize).clamp(if share > 0.4 { 2 } else { 1 }, 6).min(sents.len());
         let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: asked });
-        // The meanings of words the learner is not taken to know are given before the reading,
-        // as a reader's margin gives them. A passage read before has no need of them.
-        let mut pre: Vec<String> = Vec::new();
-        if !reread {
-            let known = self.store.known_lemmas();
-            for w in sents.iter().flat_map(|ex| &ex.words) {
-                if !w.lemma.is_empty() && !w.gloss.is_empty() && !known.contains(&w.lemma) && !pre.contains(&w.lemma) {
-                    pre.push(w.lemma.clone());
-                }
-            }
-            pre.truncate(NEW_WORDS_SHOWN);
-        }
         st.session = None;
         st.passage = Some(Passage {
             book_id,
@@ -1185,7 +1159,6 @@ impl<'a> Engine<'a> {
             seq,
             reread,
             since: paths::now(),
-            pre,
             free,
         });
         Ok(job)
@@ -1254,8 +1227,8 @@ impl<'a> Engine<'a> {
         let credit_words = |ex: &Exercise, amount: f64| {
             let mut seen: Vec<&str> = Vec::new();
             for w in &ex.words {
-                // A word whose meaning was given, on request or beforehand, was not shown to be known.
-                if !looked_up.contains(&w.lemma) && !p.pre.contains(&w.lemma) && !seen.contains(&w.lemma.as_str()) {
+                // A word whose meaning was asked for was not shown to be known.
+                if !looked_up.contains(&w.lemma) && !seen.contains(&w.lemma.as_str()) {
                     seen.push(&w.lemma);
                     let _ = learner::credit_lemma(self.store, &w.lemma, amount);
                 }
@@ -1844,10 +1817,7 @@ impl<'a> Engine<'a> {
     fn session_view(&self, s: &Session) -> Value {
         let open = matches!(s.phase, Phase::SelfGrade | Phase::Feedback | Phase::AskWaiting);
         let write = s.mode == "write";
-        let known = &s.new_words;
-        // The meanings of new words are given with the sentence, as a reader's margin gives them.
-        let given = given_lemmas(s);
-        let around = |w: &crate::store::Word| json!({"form": w.form, "glue": w.glue, "after": w.after, "gloss": w.gloss, "lemma": w.lemma, "long": w.long, "parse": w.parse, "glossed": false, "unsure": false, "new": false});
+        let around = |w: &crate::store::Word| json!({"form": w.form, "glue": w.glue, "after": w.after, "gloss": w.gloss, "lemma": w.lemma, "long": w.long, "parse": w.parse, "glossed": false, "unsure": false});
         let exercise = s.ex.as_ref().filter(|_| s.phase != Phase::Card && s.phase != Phase::Summary).map(|ex| {
             let words: Vec<Value> = ex
                 .words
@@ -1856,7 +1826,8 @@ impl<'a> Engine<'a> {
                 // When writing Latin, the Latin is the answer: it stays back until it is earned.
                 .filter(|_| !write || open)
                 .map(|(i, w)| {
-                    let g = open || s.glossed.contains(&i) || given.contains(&w.lemma);
+                    // Nothing is shown until it is asked for.
+                    let g = open || s.glossed.contains(&i);
                     // Looking a word up shows what it means and what form it is, together.
                     let p = g || s.parsed.contains(&i);
                     json!({
@@ -1869,7 +1840,6 @@ impl<'a> Engine<'a> {
                         "parse": p.then(|| w.parse.clone()),
                         "glossed": s.glossed.contains(&i),
                         "unsure": s.unsure.contains(&i),
-                        "new": known.contains(&w.lemma),
                     })
                 })
                 .collect();
@@ -1907,7 +1877,6 @@ impl<'a> Engine<'a> {
                 "reference": open.then(|| ex.reference.clone()),
                 "skills": open.then(|| ex.skills.iter().map(|k| skills::skill_name(k).to_string()).collect::<Vec<_>>()),
                 "new_words": s.new_words.len(),
-                "given": given.iter().filter_map(|l| ex.words.iter().find(|w| &w.lemma == l)).map(|w| json!({"lemma": w.lemma, "long": w.long, "gloss": w.gloss})).collect::<Vec<_>>(),
             })
         });
         let probe = s.probe.as_ref().map(|p| {
@@ -1979,13 +1948,11 @@ impl<'a> Engine<'a> {
                     .iter()
                     .map(|w| {
                         // On the last read-through every word opens freely.
-                        // A word glossed before the reading opens freely too.
-                        let given = p.pre.contains(&w.lemma);
-                        let g = again || given || p.glossed.contains(&pos);
+                        let g = again || p.glossed.contains(&pos);
                         // Looking a word up shows what it means and what form it is, together.
                         let pr = g || p.parsed.contains(&pos);
                         let v = json!({
-                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": p.glossed.contains(&pos), "new": given,
+                            "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": p.glossed.contains(&pos),
                             "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "long": g.then(|| w.long.clone()),
                             "parse": pr.then(|| w.parse.clone()),
                         });
@@ -2015,16 +1982,9 @@ impl<'a> Engine<'a> {
                        "result": r.result, "comment": right.then(|| r.comment.clone())})
             })
             .collect();
-        // The words glossed beforehand, in the order they are met.
-        let new_words: Vec<Value> = p
-            .pre
-            .iter()
-            .filter_map(|l| p.sents.iter().flat_map(|ex| &ex.words).find(|w| &w.lemma == l))
-            .map(|w| json!({"lemma": w.lemma, "long": w.long, "gloss": w.gloss}))
-            .collect();
         json!({
             "title": p.title, "phase": p.phase, "sentences": sents, "questions": questions, "results": results,
-            "waiting": p.waiting, "reread": p.reread, "free": p.free, "lookups": p.glossed.len(), "new_words": new_words,
+            "waiting": p.waiting, "reread": p.reread, "free": p.free, "lookups": p.glossed.len(),
         })
     }
 
@@ -2520,11 +2480,6 @@ fn lemmas_at(ex: Option<&Exercise>, idx: &BTreeSet<usize>) -> Vec<String> {
         }
     }
     out
-}
-
-/// The words in the sentence whose meanings are given with it.
-fn given_lemmas(s: &Session) -> Vec<String> {
-    if s.ex.is_none() { Vec::new() } else { s.given.clone() }
 }
 
 fn reset_for_exercise(s: &mut Session, retry: bool) {

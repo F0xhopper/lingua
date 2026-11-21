@@ -174,7 +174,7 @@ export function Session({ s }: { s: SessionView }) {
         <Guide id="sentence" title="How a sentence works">
           <ul>
             <li>Translate the Latin in dark ink. The grey Latin around it is only there for the sense, and its words open freely.</li>
-            <li>Tap a word and <b>Look up</b> shows its meaning and form. That costs a little of the score, and the word comes back for review. <b>Not sure</b> brings it back without showing it, at no cost.</li>
+            <li>Nothing is shown until you ask. Tap a word and <b>Look up</b> shows its meaning and form, and adds it to your review words. It costs a little of the score, unless the word is one you have never met. <b>Not sure</b> adds it without showing it, at no cost.</li>
             <li>Then give the English. The tutor checks it, and ties what you missed to the exact Latin words.</li>
           </ul>
         </Guide>
@@ -246,26 +246,12 @@ export function Session({ s }: { s: SessionView }) {
                   ? new Set(s.fix.tokens)
                   : undefined
             }
-            given={s.phase === "answering"}
             lead={ex.lead}
             trail={ex.trail}
             onGloss={s.phase === "answering" && !placing ? (i) => act({ type: "gloss", word: i }) : undefined}
             onUnsure={s.phase === "answering" && !placing ? (i) => act({ type: "unsure", word: i }) : undefined}
           />}
           {!around && part && ex.verse!.after.length > 0 && <Around label="The verse goes on" lines={ex.verse!.after} after />}
-          {s.phase === "answering" && ex.given.length > 0 && (
-            <div className="mt-4 border-t border-line pt-3" aria-label="New words in this sentence">
-              <div className="label mb-1">{ex.given.length === 1 ? "New word" : "New words"}</div>
-              <ul className="flex flex-wrap gap-x-6 gap-y-1 text-[13.5px]">
-                {ex.given.map((w) => (
-                  <li key={w.lemma}>
-                    <span className="serif text-[16px] italic" lang="la">{headword(w, reading.macrons === "on")}</span>
-                    <span className="text-muted"> — {w.gloss}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
           </div>
 
           <div className="mt-6 space-y-5">

@@ -876,12 +876,8 @@ a.row:hover {
 .word[data-glossed="true"] {
   text-decoration-color: var(--muted);
 }
-/* A word whose meaning was given before the reading: a fainter mark than one looked up. */
 .word[data-around="true"] {
   color: var(--faint);
-}
-.word[data-given="true"] {
-  text-decoration-color: var(--line-strong, var(--faint));
 }
 .word[data-unsure="true"] {
   text-decoration: underline wavy var(--muted);

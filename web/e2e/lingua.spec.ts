@@ -83,8 +83,9 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
 
   // Nothing is given away until asked for.
   await expect(page.getByText("Douay-Rheims")).toHaveCount(0);
-  // A word that is new comes with its meaning already; any other is closed until asked for.
-  const closed = page.locator(`${MAIN}:not([data-given="true"])`);
+  // Every word is closed until asked for, and no meanings come with the sentence.
+  await expect(page.getByLabel("New words in this sentence")).toHaveCount(0);
+  const closed = page.locator(MAIN);
   // Looking a word up gives its meaning and its form together.
   await closed.first().click();
   await page.getByRole("button", { name: "Look up" }).click();
@@ -180,7 +181,7 @@ test("reading: look a word up, mark what was not followed, and translate only th
   await expect(sentences).toHaveCount(4);
 
   // Looking a word up stores it.
-  const closed = page.locator('p.latin-sm .word:not([data-given="true"])');
+  const closed = page.locator("p.latin-sm .word");
   await closed.nth(0).click();
   await expect(page.getByText(/stored so far/)).toHaveCount(0);
   await page.getByRole("button", { name: "Look up" }).click();
@@ -826,7 +827,7 @@ test("punctuation, reminders and milestones", async ({ page }) => {
   await expect(page.getByText("Passages read").first()).toBeVisible();
 });
 
-test("new words are glossed before a passage, reading on has no questions, and a new construction is explained once", async ({ page }) => {
+test("a passage opens with every word closed, reading on has no questions, and a new construction is explained once", async ({ page }) => {
   await fresh(page, { explain_new: true });
   await page.goto("/read");
   const john = page.locator(".row", { hasText: "John" }).first();
@@ -834,13 +835,13 @@ test("new words are glossed before a passage, reading on has no questions, and a
   await expect(page).toHaveURL(/\/session$/);
   await expect(page.getByText("Reading on", { exact: true })).toBeVisible();
 
-  // A beginner's new words come first with their meanings, and open freely in the text.
-  const strip = page.getByLabel("New words in this passage");
-  await expect(strip.locator("li").first()).toBeVisible();
-  const given = page.locator('p.latin-sm .word[data-given="true"]').first();
-  await given.click();
+  // No meanings come before the reading: a word shows its meaning when it is looked up, and is stored.
+  await expect(page.getByLabel("New words in this passage")).toHaveCount(0);
+  await page.locator("p.latin-sm .word").nth(1).click();
+  await expect(page.locator(".inset").getByText("—")).toHaveCount(0);
+  await page.getByRole("button", { name: "Look up" }).click();
   await expect(page.locator(".inset").getByText("—").last()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
+  await expect(page.getByText("1 word stored so far.")).toBeVisible();
 
   // The tall first letter is part of its word, so the word's highlight is as tall as the letter.
   const first = page.locator("p.latin-sm.versal .word").first();

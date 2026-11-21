@@ -3,11 +3,10 @@
 import { useState } from "react";
 import { ArrowRight, Check, Minus, X } from "lucide-react";
 import { Guide } from "@/components/guide";
-import { headword, Latin } from "@/components/latin";
+import { Latin } from "@/components/latin";
 import { Pilcrow } from "@/components/ornaments";
 import { Card, Working } from "@/components/ui";
 import { plural } from "@/lib/format";
-import { useReading } from "@/lib/hooks";
 import { TONE, toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { PassageView } from "@/lib/types";
@@ -20,7 +19,6 @@ export function Passage({ p }: { p: PassageView }) {
   const [answers, setAnswers] = useState<string[]>([]);
   const [marked, setMarked] = useState<Set<number>>(new Set());
   const [english, setEnglish] = useState(false);
-  const macrons = useReading().reading.macrons === "on";
 
   const reading = p.phase === "reading" || p.phase === "questions";
   const again = p.phase === "again";
@@ -55,25 +53,10 @@ export function Passage({ p }: { p: PassageView }) {
         <Guide id="reading" title="How reading works">
           <ul>
             <li>Read the passage through for its meaning. Do not translate it word by word.</li>
-            <li>Words that are probably new to you are listed above the passage with their meanings.</li>
-            <li>Tap any other word and <b>Look up</b> shows its meaning and its form. It is free here, and the word comes back for review.</li>
+            <li>Tap any word and <b>Look up</b> shows its meaning and its form. It is free here, and the word is added to your review words.</li>
             <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : p.free ? "You are reading on: there are no questions, and the next passage follows this one for as long as you like." : "Afterwards you answer a few questions in English, or mark what you did not follow, and translate only those sentences. Then you read the passage once more, with its English to hand."}</li>
           </ul>
         </Guide>
-      )}
-
-      {reading && p.new_words.length > 0 && (
-        <div className="inset mb-4 px-4 py-3" aria-label="New words in this passage">
-          <div className="label mb-2">New words in this passage</div>
-          <ul className="grid gap-x-6 gap-y-1 text-[13.5px] sm:grid-cols-2">
-            {p.new_words.map((w) => (
-              <li key={w.lemma}>
-                <span className="serif text-[16px] italic" lang="la">{headword(w, macrons)}</span>
-                <span className="text-muted"> — {w.gloss}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
       )}
 
       {/* Keyed by the passage, so that an open word does not carry over to the next one. */}
@@ -101,7 +84,6 @@ export function Passage({ p }: { p: PassageView }) {
                 versal={i === 0}
                 words={s.words}
                 busy={working}
-                given={reading}
                 onGloss={reading ? (wi) => act({ type: "p_gloss", pos: s.words[wi].pos! }) : undefined}
               />
               {s.reference && (!again || english) && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}

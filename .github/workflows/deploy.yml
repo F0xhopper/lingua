@@ -59,8 +59,9 @@ jobs:
         with:
           version: latest
       - run: supabase link --project-ref "${{ vars.SUPABASE_PROJECT_REF }}"
-      # Applies only the migration files the database has not seen yet.
-      - run: supabase db push
+      # Applies only the migration files the database has not seen yet. The project that
+      # was linked, not a local database, which is what the CLI now assumes unless told.
+      - run: supabase db push --remote
 
   api:
     # Migrations first: the API checks at start that every table exists.

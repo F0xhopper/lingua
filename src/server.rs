@@ -927,7 +927,7 @@ pub fn serve(port: Option<u16>, dev: bool) -> Result<()> {
                 .context("could not connect to the database. If the certificate is the problem, download the project's CA certificate (Supabase: Database settings, SSL) and set DATABASE_CA_CERT to its path")?;
             // Fail at start, not on the first request, if any part of the schema is missing.
             let probe = db::Pg::new(&pool)?;
-            for table in USER_TABLES.iter().chain(&["gloss_cache"]) {
+            for table in USER_TABLES.iter().chain(&["gloss_cache", "question_cache"]) {
                 db::Db::query(&probe, &format!("SELECT 1 FROM {table} LIMIT 1"), &[])
                     .with_context(|| format!("the database is reachable but the table `{table}` is missing: apply every file in supabase/migrations first"))?;
             }

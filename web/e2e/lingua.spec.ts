@@ -30,7 +30,7 @@ async function open(page: Page, label: string) {
   if (!phone(page)) return page.locator("aside").getByRole("link", { name: label }).click();
   const tab = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: label });
   if (await tab.count()) return tab.click();
-  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("link", { name: label }).last().click();
 }
 
@@ -46,17 +46,20 @@ test.afterEach(() => {
   expect(errors, "no errors in the browser console").toEqual([]);
 });
 
-test("a new learner starts at A1, then does a typed sentence from look-up to feedback", async ({ page }) => {
+test("a new learner starts at Gradus II, then does a typed sentence from look-up to feedback", async ({ page }) => {
   await fresh(page, { practice_goal: 5 });
   await page.goto("/");
 
-  // Nobody has to choose a level: a new learner starts at the bottom of A1, with the plan ready,
+  // Nobody has to choose a level: a new learner starts at the bottom of Gradus II, with the plan ready,
   // and is asked once whether they have Latin already.
   await expect(page.getByText("Have you read Latin before?")).toBeVisible();
   await expect(page.getByRole("list").getByText("Read 2 passages in John")).toBeVisible();
   await expect(page.getByRole("list").getByText("Translate 5 sentences")).toBeVisible();
-  await expect(page.getByText("A1", { exact: true })).toBeVisible();
-  await expect(page.getByText("Beginner, provisional")).toBeVisible();
+  // The level is one band and a bar: what is behind it is on the Progress page.
+  await expect(page.getByRole("link", { name: /^Level: Gradus II, Beginner/ })).toBeVisible();
+  await expect(page.getByText("Beginner", { exact: true })).toBeVisible();
+  // What has been read is counted in words, from the first day.
+  await expect(page.getByText("Words read")).toBeVisible();
   await expect(page.getByText("0 sentences in the past year")).toBeVisible();
   await practise(page);
 
@@ -211,14 +214,21 @@ test("reading: look a word up, mark what was not followed, and translate only th
   // It ends with the passage once more: the English is there to be shown, and every word opens.
   await expect(page.getByText("Once more, to finish")).toBeVisible();
   await expect(sentences).toHaveCount(4);
-  // The English is under each sentence, with nothing to switch on.
-  await expect(page.locator(".leaf p.text-muted")).toHaveCount(4);
+  // The English is there with nothing to switch on: a verse's once, under the last of its sentences.
+  await expect(page.locator(".leaf p.text-muted").first()).toBeVisible();
+  const english = await page.locator(".leaf p.text-muted").allInnerTexts();
+  expect(new Set(english).size).toBe(english.length);
   await expect(page.getByLabel("Show the English under each sentence")).toHaveCount(0);
   await sentences.nth(2).locator(".word").first().click();
   await expect(page.locator(".inset").getByText("—")).toBeVisible();
   await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
   await page.getByRole("button", { name: "Done" }).click();
-  await expect(page.getByText("Passage read. Your place is kept.")).toBeVisible();
+  // It ends by saying what the reading came to: the words read, and what was looked up.
+  await expect(page.getByRole("heading", { name: "Passage read" })).toBeVisible();
+  await expect(page.getByText(/words of Latin read, 1 word looked up\./)).toBeVisible();
+  await expect(page.getByText("Look-ups per 100 words")).toBeVisible();
+  await expect(page.getByText("Your first passage")).toBeVisible();
+  await page.getByRole("button", { name: "Back to today" }).click();
   await expect(page).toHaveURL(/\/$/);
 
   // The place is kept and the book is now the one being read.
@@ -290,8 +300,15 @@ test("the forms warm-up, progress and settings", async ({ page }) => {
 
   await open(page, "Progress");
   await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible();
-  await expect(page.getByText("A1", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("To reach A2")).toBeVisible();
+  await expect(page.getByText(/^Gradus II · Beginner/).first()).toBeVisible();
+  // What the next step asks for is a short list, each thing ticked once it is there.
+  await expect(page.getByText("What Gradus III asks for")).toBeVisible();
+  await expect(page.getByText(/0 of 3 passages read with their questions/)).toBeVisible();
+  // How it is worked out is there for anyone who wants it, and says what each kind of work counts for.
+  await expect(page.getByText("What moves your level")).toBeHidden();
+  await page.getByText("How your level is worked out").click();
+  await expect(page.getByText("What moves your level")).toBeVisible();
+  await expect(page.getByText("A passage with its questions")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Skills" })).toBeVisible();
 
   await open(page, "Settings");
@@ -310,11 +327,11 @@ test("the forms warm-up, progress and settings", async ({ page }) => {
   await expect(page.getByLabel("Your translation")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
 
-  // Starting again asks first, then goes back to A1 and keeps the history.
+  // Starting again asks first, then goes back to Gradus II and keeps the history.
   await open(page, "Settings");
   await page.getByRole("button", { name: "Start again…" }).click();
   await page.getByRole("button", { name: "Yes, start again" }).click();
-  await expect(page.getByText("Your level is back at the start of A1.")).toBeVisible();
+  await expect(page.getByText("Your level is back at the start of Gradus II.")).toBeVisible();
 
   // Erasing needs the word typed out, and clears everything.
   await open(page, "Settings");
@@ -356,7 +373,7 @@ test("the theme is remembered, and the layout fits the screen", async ({ page })
   if (phone(page)) {
     await expect(page.locator("aside")).toBeHidden();
     await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-    await page.getByRole("button", { name: "More" }).click();
+    await page.getByRole("button", { name: "More", exact: true }).click();
     await expect(page.getByRole("link", { name: "Settings" }).last()).toBeVisible();
   } else {
     await expect(page.locator("aside")).toBeVisible();
@@ -467,7 +484,7 @@ test("on a tablet in portrait the More menu opens", async ({ page }) => {
   await fresh(page, placed);
   await page.goto("/");
   await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
-  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
   await expect(page.getByRole("link", { name: "Settings" }).last()).toBeVisible();
   await page.getByRole("link", { name: "Progress" }).last().click();
   await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible();
@@ -498,6 +515,10 @@ test("the day starts with reading: one button opens the recommended book, and th
   await expect(page.getByText("From the passage: one to translate, as a check")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
   await page.getByRole("button", { name: "Done" }).click();
+  // The passage's ending offers the next step of the plan, which is the second passage.
+  await expect(page.getByRole("heading", { name: "Passage read" })).toBeVisible();
+  await expect(page.getByText("Next in today’s plan")).toBeVisible();
+  await page.getByRole("button", { name: "Back to today" }).click();
   await expect(page.getByRole("list").getByText("1 of 2 read today")).toBeVisible();
 
   // The Read page shows where you are, and the books in order of difficulty.
@@ -680,18 +701,21 @@ test("a newcomer with some Latin takes the placement check, and it sets where th
   await page.getByRole("button", { name: /take the two-minute check/ }).click();
   await expect(page).toHaveURL(/\/session$/);
   await expect(page.getByText("Placement check").first()).toBeVisible();
-  await expect(page.getByText(/Six short sentences/)).toBeVisible();
-  for (let i = 0; i < 6; i++) {
-    await expect(page.getByText(`${i + 1} / 6`)).toBeVisible();
-    await page.getByRole("button", { name: "Show the translation" }).click();
-    await page.getByRole("button", { name: /Fully/ }).click();
+  await expect(page.getByText(/Eight short sentences/)).toBeVisible();
+  // Each sentence is a question, not something to rate: which of these verses is it? Someone
+  // who cannot tell says so, and is started at the beginning.
+  for (let i = 0; i < 8; i++) {
+    await expect(page.getByText(`${i + 1} / 8`)).toBeVisible();
+    await expect(page.getByText("Which of these says what the Latin says?")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Show the translation" })).toHaveCount(0);
+    await page.getByRole("button", { name: "I cannot tell" }).click();
   }
   await expect(page.getByRole("heading", { name: "Your starting point" })).toBeVisible();
   // One scale: the starting point is given as a band, not as a number out of 100.
-  await expect(page.getByText(/start at about (A2|B1|B2) /)).toBeVisible();
+  await expect(page.getByText(/start at about Gradus I /)).toBeVisible();
   await expect(page.getByText(/of 100/)).toHaveCount(0);
   const level = (await (await page.request.get("/api/settings")).json()).level;
-  expect(level).toBeGreaterThan(50);
+  expect(level).toBe(6);
   await page.getByRole("link", { name: "Back to today" }).click();
   // Having been placed, the question is not asked again, and nothing was recorded as work.
   await expect(page.getByText("Today’s plan")).toBeVisible();

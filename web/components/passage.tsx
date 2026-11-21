@@ -4,9 +4,10 @@ import { useState } from "react";
 import { ArrowRight, Check, Minus, X } from "lucide-react";
 import { Guide } from "@/components/guide";
 import { Latin } from "@/components/latin";
-import { Pilcrow } from "@/components/ornaments";
-import { Card, Working } from "@/components/ui";
-import { plural } from "@/lib/format";
+import { Owl, Pilcrow } from "@/components/ornaments";
+import { Card, CountUp, Working } from "@/components/ui";
+import { percent, plural, toNext } from "@/lib/format";
+import { useEnter } from "@/lib/hooks";
 import { TONE, toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { PassageView } from "@/lib/types";
@@ -20,6 +21,8 @@ export function Passage({ p }: { p: PassageView }) {
   // Which question is on screen.
   const [step, setStep] = useState(0);
   const [marked, setMarked] = useState<Set<number>>(new Set());
+
+  if (p.phase === "done" && p.recap) return <Done p={p} />;
 
   const reading = p.phase === "reading" || p.phase === "questions";
   const again = p.phase === "again";
@@ -90,6 +93,13 @@ export function Passage({ p }: { p: PassageView }) {
                 busy={working}
                 onGloss={reading ? (wi) => act({ type: "p_gloss", pos: s.words[wi].pos! }) : undefined}
               />
+              {/* The same sentence in easier Latin, to read first: its words open freely. */}
+              {reading && p.easier?.sentences?.[i] && (
+                <div className="mt-1.5 border-l-2 pl-3" style={{ borderColor: "var(--tone-line)" }}>
+                  <div className="label !text-[10.5px]">Easier</div>
+                  <Latin small words={p.easier.sentences[i].words} />
+                </div>
+              )}
               {s.reference && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
             </div>
           </div>
@@ -99,10 +109,27 @@ export function Passage({ p }: { p: PassageView }) {
       <div className="mt-6 space-y-5">
         {p.phase === "reading" && (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="max-w-[52ch] text-[13.5px] text-muted">
-              {p.free ? "Reading on: no questions. Carry on for as long as you like, and leave when you have had enough." : "Read for meaning; do not translate. Tap a word to look it up: that stores it for review."}
-              {p.lookups > 0 && ` ${plural(p.lookups, "word")} stored so far.`}
-            </p>
+            <div className="max-w-[52ch] text-[13.5px] text-muted">
+              <p>
+                {p.free ? "Reading on: no questions. Carry on for as long as you like, and leave when you have had enough." : "Read for meaning; do not translate. Tap a word to look it up: that stores it for review."}
+                {p.lookups > 0 && ` ${plural(p.lookups, "word")} stored so far.`}
+              </p>
+              {/* A step up to a passage that is too much: the same sentences in plainer Latin. */}
+              {p.easier?.waiting ? (
+                <div className="mt-2">
+                  <Working>Noctua is putting it into easier Latin</Working>
+                </div>
+              ) : p.easier?.sentences ? (
+                <p className="mt-2">Read the easier line under each sentence first, then the sentence itself. Its words open freely.</p>
+              ) : (
+                <p className="mt-2">
+                  {p.easier?.error && <span className="mr-2">{p.easier.error}</span>}
+                  <button className="btn btn-sm" onClick={() => act({ type: "p_easier" })} disabled={working}>
+                    Too hard? Read it in easier Latin first
+                  </button>
+                </p>
+              )}
+            </div>
             {p.waiting ? (
               <span className="flex items-center gap-3">
                 <Working>Writing the questions</Working>
@@ -249,6 +276,105 @@ export function Passage({ p }: { p: PassageView }) {
             </button>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** The end of a passage: what the reading came to, and what is next. */
+function Done({ p }: { p: PassageView }) {
+  const { act, busy } = useTutor();
+  const working = busy !== null;
+  const r = p.recap!;
+  // The plan's next step, when there is one; otherwise more of the book.
+  const onward = () => act(r.next ? { type: "continue" } : { type: "read", book_id: null });
+  useEnter(working ? null : onward);
+
+  const moved = r.level_after - r.level_before;
+  const title = r.book ? `${r.book}: finished` : r.chapter ? `${r.chapter}: finished` : p.reread ? "Read again" : "Passage read";
+  const rate = r.rate.toFixed(1);
+  const against =
+    r.usual === null
+      ? null
+      : r.rate < r.usual - 0.05
+        ? `down from ${r.usual.toFixed(1)} over your last passages`
+        : r.rate > r.usual + 0.05
+          ? `your last passages ran at ${r.usual.toFixed(1)}`
+          : "the same as your last passages";
+  const line = (label: string, value: React.ReactNode, note?: string | null) => (
+    <div className="flex items-baseline justify-between gap-4 border-t border-line py-2.5 first:border-t-0">
+      <span className="text-muted">{label}</span>
+      <span className="text-right">
+        <span className="font-semibold">{value}</span>
+        {note && <span className="block text-[12.5px] text-muted">{note}</span>}
+      </span>
+    </div>
+  );
+
+  return (
+    <div className="page rise" style={toneVars(TONE.read)}>
+      <div className="mb-6 text-center">
+        <span className="pop mx-auto mb-4 block w-fit">
+          <Owl size={56} mood="glad" />
+        </span>
+        <h1 className="title">{title}</h1>
+        <p className="subtitle mx-auto mt-1 max-w-[52ch]">
+          <span className="num font-semibold text-fg">
+            <CountUp value={r.words} />
+          </span>{" "}
+          words of Latin read{r.lookups === 0 ? (r.eased ? "." : ", with nothing looked up.") : `, ${plural(r.lookups, "word")} looked up.`}
+        </p>
+      </div>
+
+      {(r.milestones.length > 0 || r.book || r.chapter) && (
+        <div className="mb-4 flex flex-wrap justify-center gap-1.5" aria-label="Reached with this passage">
+          {[...(r.book ? [`${r.book} read to the end`] : r.chapter ? [`${r.chapter} read to the end`] : []), ...r.milestones].map((m) => (
+            <span key={m} className="chip chip-solid pop">
+              <Check size={12} /> {m}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <Card left={p.title} right={r.cefr.name}>
+        <div className="card-body">
+          {r.asked > 0 && line("Questions", `${Number.isInteger(r.right) ? r.right : r.right.toFixed(1)} of ${r.asked} right`)}
+          {r.translated > 0 && line("Translated afterwards", plural(r.translated, "sentence"), `${percent(r.average)} on average`)}
+          {!p.reread && line("Look-ups per 100 words", rate, against)}
+          {r.eased && line("Help", "Easier Latin first", "so this passage moves your level less")}
+          {r.pace !== null &&
+            line(
+              "Reading pace",
+              `${Math.round(r.pace)} words a minute`,
+              r.usual_pace === null ? null : Math.round(r.pace) > Math.round(r.usual_pace) ? `up from ${Math.round(r.usual_pace)} over your last passages` : `your last passages ran at ${Math.round(r.usual_pace)}`,
+            )}
+          {line("Level", r.cefr.band, `${toNext(r.cefr)}${moved >= 0.05 ? " · this passage moved it up" : moved <= -0.05 ? " · this passage moved it down a little" : ""}`)}
+          {line("Read today", `${r.words_today.toLocaleString()} words`, `${r.words_total.toLocaleString()} in all`)}
+          {r.streak > 0 && line("Days in a row", r.streak)}
+        </div>
+      </Card>
+
+      <div className="mt-4 space-y-2.5">
+        <button className="card flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:border-line-strong" onClick={onward} disabled={working}>
+          <span className="min-w-0 flex-1">
+            <span className="label">{r.next ? "Next in today’s plan" : "Today’s plan is done"}</span>
+            <span className="mt-0.5 block text-[15.5px] font-medium">{r.next ? r.next.title : "Read the next passage"}</span>
+            <span className="text-[13px] text-muted">{r.next ? r.next.reason : "Anything more is a bonus, and more reading is the best use of it."}</span>
+          </span>
+          <span className="btn btn-primary btn-icon flex-none">
+            <ArrowRight size={16} />
+          </span>
+        </button>
+        <div className="flex flex-wrap justify-center gap-2 pt-3">
+          {r.next && r.next.kind !== "read" && (
+            <button className="btn" onClick={() => act({ type: "read", book_id: null })} disabled={working}>
+              Read the next passage
+            </button>
+          )}
+          <button className="btn btn-quiet" onClick={() => act({ type: "close" })} disabled={working}>
+            Back to today
+          </button>
+        </div>
       </div>
     </div>
   );

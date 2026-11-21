@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS rereads(user_id TEXT NOT NULL, book_id INTEGER NOT NU
     PRIMARY KEY(user_id, book_id, first_id));
 CREATE TABLE IF NOT EXISTS sessions(user_id TEXT PRIMARY KEY, state TEXT, updated INTEGER);
 CREATE TABLE IF NOT EXISTS gloss_cache(lemma TEXT PRIMARY KEY, gloss TEXT);
+CREATE TABLE IF NOT EXISTS question_cache(key TEXT PRIMARY KEY, questions TEXT);
 CREATE TABLE IF NOT EXISTS tutor_log(id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, ts INTEGER, question TEXT, answer TEXT, cited INTEGER, helpful INTEGER);
 ";
 

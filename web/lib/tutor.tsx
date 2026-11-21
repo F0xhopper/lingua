@@ -124,6 +124,7 @@ export function TutorProvider({ children }: { children: ReactNode }) {
   const waiting =
     busy === null &&
     (view?.passage?.waiting === true ||
+      view?.passage?.easier?.waiting === true ||
       view?.passage?.phase === "checking" ||
       view?.session?.phase === "grading" ||
       view?.session?.phase === "ask_waiting" ||

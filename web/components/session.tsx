@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ArrowRight, Check, X } from "lucide-react";
 import { Guide } from "@/components/guide";
 import { headword, Latin, WordTable } from "@/components/latin";
-import { Pilcrow } from "@/components/ornaments";
+import { Owl, Pilcrow } from "@/components/ornaments";
 import { Card, CountUp, Key, Meter, Working } from "@/components/ui";
-import { percent, plural } from "@/lib/format";
-import { useReading } from "@/lib/hooks";
+import { percent, plural, toNext } from "@/lib/format";
+import { useEnter, useReading } from "@/lib/hooks";
 import { modeTone, toneVars } from "@/lib/tones";
 import { useTutor } from "@/lib/tutor";
 import type { SessionView } from "@/lib/types";
@@ -21,26 +21,6 @@ const RATINGS = [
   { label: "Mostly", hint: "One slip or doubt" },
   { label: "Fully", hint: "I read it correctly" },
 ];
-
-/** Run `fn` when Enter is pressed outside a text field. */
-function useEnter(fn: (() => void) | null) {
-  const ref = useRef(fn);
-  useEffect(() => {
-    ref.current = fn;
-  });
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (e.key !== "Enter" || e.metaKey || e.ctrlKey || !ref.current) return;
-      // Anything that takes Enter itself keeps it: fields, buttons, links and the Latin words.
-      if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT" || t.tagName === "BUTTON" || t.tagName === "A" || t.getAttribute("role") === "button")) return;
-      e.preventDefault();
-      ref.current();
-    };
-    window.addEventListener("keydown", on);
-    return () => window.removeEventListener("keydown", on);
-  }, []);
-}
 
 function Field({ placeholder, onSubmit, disabled, button, autoFocus = true, latin = false, initial = "" }: { placeholder: string; onSubmit: (text: string) => void; disabled?: boolean; button: string; autoFocus?: boolean; latin?: boolean; initial?: string }) {
   const [text, setText] = useState(initial);
@@ -189,9 +169,9 @@ export function Session({ s }: { s: SessionView }) {
           </ul>
         </Guide>
       )}
-      {placing && s.phase === "answering" && s.done === 0 && (
+      {placing && s.phase === "spot" && s.done === 0 && (
         <p className="mb-5 max-w-[60ch] text-[13.5px] text-muted">
-          Six short sentences. Read each, look at the translation, and say honestly how much you followed. They get harder or easier as you go, and where they settle is where you start. Nothing else is recorded.
+          Eight short sentences. Read each and choose the English that says what it says; the choices are verses from the same place, so it takes the Latin to tell them apart. If you cannot tell, say so: a guess only sets you too high. They get harder or easier as you go, and where they settle is where you start. Nothing else is recorded.
         </p>
       )}
 
@@ -269,16 +249,32 @@ export function Session({ s }: { s: SessionView }) {
             )}
 
             {s.phase === "spot" && s.probe && (
-              <Card left="Which is it?">
+              <Card left={placing ? "What does it say?" : "Which is it?"}>
                 <div className="card-body">
                   <p className="mb-4">{s.probe.question}</p>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    {s.probe.options.map((o, i) => (
-                      <button key={o} className="btn btn-lg" disabled={working} onClick={() => act({ type: "spot", choice: i })}>
-                        {o}
-                      </button>
-                    ))}
-                  </div>
+                  {placing ? (
+                    // Whole verses to choose from: one under another, the last a way out.
+                    <div className="grid gap-2">
+                      {s.probe.options.map((o, i) => (
+                        <button
+                          key={o}
+                          className={i + 1 === s.probe!.options.length ? "btn btn-quiet justify-self-start" : "inset px-4 py-2.5 text-left text-[14px] transition-colors hover:bg-raised"}
+                          disabled={working}
+                          onClick={() => act({ type: "spot", choice: i })}
+                        >
+                          {o}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {s.probe.options.map((o, i) => (
+                        <button key={o} className="btn btn-lg" disabled={working} onClick={() => act({ type: "spot", choice: i })}>
+                          {o}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </Card>
             )}
@@ -642,15 +638,13 @@ function Summary({ s }: { s: SessionView }) {
           </span>
           <h1 className="title">Your starting point</h1>
           <p className="subtitle mx-auto mt-1 max-w-[52ch]">
-            Your sentences will start at about {sum.level_band} ({sum.level_label.toLowerCase()}) difficulty, as hard as the ones you just found comfortable, and keep adjusting from there.
+            Your sentences will start at about {sum.level_band} ({sum.level_label.toLowerCase()}) difficulty, as hard as the ones you just understood, and keep adjusting from there.
           </p>
         </div>
         <Card left="What this means" right={`${sum.cefr.band} · ${sum.cefr.name}`}>
           <div className="card-body text-[13.5px] text-muted">
             <p>
-              {sum.cefr.band === sum.level_band
-                ? `Your reading level shows as ${sum.cefr.band}.`
-                : `Your reading level shows as ${sum.cefr.band} for now. It rises only when your vocabulary and grammar have been shown in real work, so it starts low for everyone and catches up as you read.`}
+              Your reading level shows as {sum.cefr.band}: {sum.cefr.can.charAt(0).toLowerCase() + sum.cefr.can.slice(1)} It is provisional until your own reading and translating have borne it out, and the next band has to be shown in reading.
             </p>
             <p className="mt-2">If the first sentences feel wrong, the check can be taken again from Settings.</p>
           </div>
@@ -678,8 +672,8 @@ function Summary({ s }: { s: SessionView }) {
   return (
     <div className="page rise">
       <div className="mb-6 text-center" style={toneVars(modeTone(s.mode))}>
-        <span className="tile tile-solid pop mx-auto mb-4 !h-12 !w-12 !rounded-2xl">
-          <Check size={24} strokeWidth={2.6} />
+        <span className="pop mx-auto mb-4 block w-fit">
+          <Owl size={52} mood={sum.average >= 0.7 || warmup ? "glad" : "calm"} />
         </span>
         <h1 className="title">Session complete</h1>
         <p className="subtitle mt-1">
@@ -696,6 +690,7 @@ function Summary({ s }: { s: SessionView }) {
               ))}
             </div>
           )}
+          {line("Level", `${sum.cefr.band} · ${toNext(sum.cefr)}`)}
           {sum.probes_asked > 0 && !warmup && line("Quick checks", `${sum.probes_right} of ${sum.probes_asked} right`)}
           {sum.learned.length > 0 &&
             line(

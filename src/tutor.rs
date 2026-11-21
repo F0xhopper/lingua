@@ -260,7 +260,8 @@ fn on_screen(st: &State) -> (Vec<Exercise>, bool, String) {
         }
     }
     if let Some(p) = &st.passage {
-        let working = p.phase != PPhase::Results;
+        // Once the English is on the page there is nothing left to give away.
+        let working = !matches!(p.phase, PPhase::Results | PPhase::Again | PPhase::Done);
         let what = format!(
             "They are reading a passage ({}), given as the first passages below, in order.{}",
             p.title,

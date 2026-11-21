@@ -17,3 +17,10 @@ export function percent(x: number): string {
 export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
+
+/** Where a level stands, in a few words: "62% of the way to Gradus IV", or what it is waiting on. */
+export function toNext(c: { next: string | null; progress: number; held: boolean }): string {
+  if (!c.next) return "the top of the scale";
+  if (c.held) return `ready for ${c.next} but for what it still asks`;
+  return `${Math.round(c.progress * 100)}% of the way to ${c.next}`;
+}

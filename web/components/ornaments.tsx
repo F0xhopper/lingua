@@ -40,13 +40,33 @@ export function Quill(p: P) {
   );
 }
 
-/** The tutor's mark: lines of text with a note beside them. `round` sets it in a circle, to sit inside a pill. */
-export function TutorMark({ size = 28, round = false }: { size?: number; round?: boolean }) {
+/**
+ * Noctua, the tutor: Minerva's owl. A face on a tile, small enough for a button and plain
+ * enough to sit beside text. `mood` changes the face: calm, glad (wide eyes and warm cheeks) or
+ * thinking (looking up and aside). `round` sets it in a circle, to sit inside a pill.
+ */
+export function Owl({ size = 28, round = false, mood = "calm" }: { size?: number; round?: boolean; mood?: "calm" | "glad" | "thinking" }) {
+  const look = mood === "thinking" ? { dx: 2.2, dy: -2.4 } : { dx: 0, dy: 0 };
+  const glad = mood === "glad";
   return (
-    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden>
+    <svg width={size} height={size} viewBox="0 0 64 64" className="flex-none" aria-hidden>
       <rect width="64" height="64" rx={round ? 32 : 20} fill="var(--vellum)" />
-      <path d="M17 25h18M17 34h18M17 43h11" fill="none" stroke="var(--ink)" strokeWidth="4" strokeLinecap="round" />
-      <circle cx="45" cy="25" r="5" fill="var(--ink)" />
+      {/* Ear tufts. */}
+      <path d="M11 21L14 8l11 8zM53 21L50 8l-11 8z" fill="var(--ink)" stroke="var(--ink)" strokeWidth="2" strokeLinejoin="round" />
+      <circle cx="22" cy="33" r="10" fill="var(--ink)" />
+      <circle cx="42" cy="33" r="10" fill="var(--ink)" />
+      <circle cx="22" cy="33" r="6.2" fill="var(--vellum)" />
+      <circle cx="42" cy="33" r="6.2" fill="var(--vellum)" />
+      <circle cx={22 + look.dx} cy={33 + look.dy} r={glad ? 4.2 : 3.2} fill="var(--ink)" />
+      <circle cx={42 + look.dx} cy={33 + look.dy} r={glad ? 4.2 : 3.2} fill="var(--ink)" />
+      {/* Glad: wide eyes and warm cheeks. */}
+      {glad && (
+        <>
+          <circle cx="11.5" cy="46" r="3.4" fill="var(--accent)" opacity="0.7" />
+          <circle cx="52.5" cy="46" r="3.4" fill="var(--accent)" opacity="0.7" />
+        </>
+      )}
+      <path d="M32 41l-4 6h8z" fill="var(--accent)" stroke="var(--ink)" strokeWidth="1.6" strokeLinejoin="round" />
     </svg>
   );
 }

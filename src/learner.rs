@@ -159,24 +159,24 @@ pub fn band_for(a: f64) -> (&'static str, &'static str) {
 
 // ---------- a CEFR-style reading level ----------
 
-/// Where every learner begins: the bottom of A1, with the shortest and commonest sentences.
+/// Where every learner begins: the bottom of Gradus II, with the shortest and commonest sentences.
 /// Nobody has to be placed; the level climbs quickly at first for anyone who knows more,
 /// and a starting point or a short placement check is offered to those who want one.
 pub const START_LEVEL: f64 = 8.0;
 
 /// (band, name, the level at which it starts).
 const BANDS: [(&str, &str, f64); 5] =
-    [("Pre-A1", "Starting out", 0.0), ("A1", "Beginner", 8.0), ("A2", "Elementary", 22.0), ("B1", "Intermediate", 42.0), ("B2", "Upper intermediate", 68.0)];
+    [("Gradus I", "Starting out", 0.0), ("Gradus II", "Beginner", 8.0), ("Gradus III", "Elementary", 22.0), ("Gradus IV", "Intermediate", 42.0), ("Gradus V", "Upper intermediate", 68.0)];
 
 /// Share of the running words of the text that must be known for each band.
 const COVERAGE_NEEDED: [f64; 5] = [0.0, 0.0, 0.70, 0.82, 0.90];
 
-/// The grammar a B1 reader has under control: the cases, the main tenses and verb forms.
+/// The grammar a Gradus IV reader has under control: the cases, the main tenses and verb forms.
 const CORE: &[&str] = &[
     "case.gen", "case.dat", "case.abl", "tense.imperfect", "tense.future", "tense.perfect", "mood.subjunctive", "mood.infinitive", "mood.participle",
     "voice.passive", "pron.relative",
 ];
-/// The constructions a B2 reader takes in their stride.
+/// The constructions a Gradus V reader takes in their stride.
 const ADVANCED: &[&str] = &[
     "syn.abl_absolute", "syn.aci", "syn.quod_statement", "syn.ut_purpose", "syn.cum_clause", "syn.conditional", "syn.indirect_question", "verb.deponent",
     "tense.pluperfect",
@@ -188,9 +188,12 @@ const ADVANCED: &[&str] = &[
 /// an estimate for reading only. A band is reached when three things are all true: sentences
 /// of that difficulty are being translated successfully (the level), enough of the running
 /// vocabulary is known, and the grammar that band depends on is not weak. The text itself
-/// tops out around B2: nothing in it can show C1 or C2.
+/// tops out around Gradus V: nothing in it can show C1 or C2.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Cefr {
+    /// The band's place on the scale, from 0, and its numeral ("III").
+    pub index: usize,
+    pub step: &'static str,
     pub band: &'static str,
     pub name: &'static str,
     /// True until there is enough work to trust it.
@@ -202,7 +205,71 @@ pub struct Cefr {
     pub needs: Vec<String>,
     /// True when the level alone would give a higher band, but vocabulary or grammar holds it back.
     pub held: bool,
+    /// What a reader in this band can do, in one line.
+    pub can: &'static str,
+    /// Everything the next band asks for, met or not: the level itself, vocabulary,
+    /// grammar and reading. Empty at the top band.
+    pub checks: Vec<Check>,
 }
+
+/// One thing the next band asks for.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Check {
+    /// level | vocabulary | grammar | reading
+    pub kind: &'static str,
+    pub met: bool,
+    /// Where the learner stands on it, in plain words.
+    pub detail: String,
+}
+
+/// How far below the start of a band the level must fall before the band is taken away.
+/// A level moves a little with every sentence; a band should not come and go with it.
+const BAND_MARGIN: f64 = 5.0;
+
+/// The hardest a passage's sentences must be, on average, to count as reading at a band.
+const READ_FLOOR: [f64; 5] = [0.0, 0.0, 0.0, 30.0, 45.0];
+/// The most words looked up in a hundred, over the passages that count, for each band.
+const READ_LOOKUPS: [f64; 5] = [f64::MAX, f64::MAX, 12.0, 6.0, 3.0];
+/// The passages needed, and the share of their questions to be answered.
+const READ_PASSAGES: usize = 3;
+const READ_RIGHT: f64 = 0.7;
+
+/// What the reading record still lacks for a band. A band is a reading level, so it has to
+/// have been shown in reading: a few passages of that difficulty, read without help, their
+/// questions answered and few of their words looked up.
+fn reading_gaps(rows: &[ReadRow], band: usize) -> Vec<String> {
+    if band < 2 {
+        return Vec::new();
+    }
+    let name = BANDS[band].0;
+    let fit: Vec<&ReadRow> =
+        rows.iter().rev().filter(|r| r.first && r.asked > 0 && !r.eased && r.lookups.is_some() && r.difficulty.unwrap_or(0.0) >= READ_FLOOR[band]).take(5).collect();
+    if fit.len() < READ_PASSAGES {
+        let hard = if READ_FLOOR[band] > 0.0 { format!(" of {name} difficulty") } else { String::new() };
+        return vec![format!("Reading: {} of {READ_PASSAGES} passages{hard} read with their questions, and without the easier version", fit.len())];
+    }
+    let words: i64 = fit.iter().map(|r| r.words).sum();
+    let rate = 100.0 * fit.iter().map(|r| r.lookups.unwrap_or(0)).sum::<i64>() as f64 / words.max(1) as f64;
+    let right = fit.iter().map(|r| r.right).sum::<f64>() / fit.iter().map(|r| r.asked).sum::<i64>().max(1) as f64;
+    let mut out = Vec::new();
+    if rate > READ_LOOKUPS[band] {
+        out.push(format!("Reading: {rate:.0} words in a hundred looked up over your last passages; {name} is {:.0} or fewer", READ_LOOKUPS[band]));
+    }
+    if right < READ_RIGHT {
+        out.push(format!("Reading: {:.0}% of the questions on your last passages answered; {name} needs {:.0}%", right * 100.0, READ_RIGHT * 100.0));
+    }
+    out
+}
+
+/// What a reader in each band can do. The bands are this app's own, for reading only, set
+/// out the way EULALIA and the ACTFL reading assessment (ALIRA) describe reading levels.
+const CAN_DO: [&str; 5] = [
+    "Picks out familiar words and short phrases.",
+    "Follows short, simple sentences made of the commonest words, looking a good many up.",
+    "Follows simple narrative, such as John's Gospel, with some look-ups.",
+    "Reads Gospel narrative steadily and keeps hold of subordinate clauses.",
+    "Reads the letters and Acts, long sentences and reported speech included, with few look-ups.",
+];
 
 /// What a set of skills still lacks: any that are weak, and too few of them tested.
 fn grammar_gaps(states: &std::collections::HashMap<String, SkillState>, set: &[&str], strong_needed: usize, now: i64) -> Vec<String> {
@@ -224,17 +291,22 @@ fn grammar_gaps(states: &std::collections::HashMap<String, SkillState>, set: &[&
     gaps
 }
 
-pub fn cefr(store: &Store) -> Cefr {
+/// The band every condition supports, going by the record alone, and what each band asks.
+fn band_reached(store: &Store) -> (usize, usize, impl Fn(usize) -> Vec<String>) {
     let level = store.ability().unwrap_or(START_LEVEL);
-    // Words the learner has actually shown they know, not those assumed from the level.
-    let coverage = store.coverage().evidenced_of_text;
+    // The words the learner is taken to know: the commonest for their level and those they
+    // have shown, less any they have lately looked up or missed. A reader placed above the
+    // bottom is credited with the common words at once, as they are with the easier grammar;
+    // one who keeps looking common words up is held back by it.
+    let coverage = store.coverage().of_text;
     let states = store.skill_states();
+    let rows = readings(store, 0);
     let now = paths::now();
-    let gaps = |band: usize| -> Vec<String> {
+    let gaps = move |band: usize| -> Vec<String> {
         let mut out = Vec::new();
         if coverage < COVERAGE_NEEDED[band] {
             out.push(format!(
-                "Vocabulary: words you have shown you know cover {:.0}% of the text; {} needs {:.0}%",
+                "Vocabulary: the words you know cover {:.0}% of the text; {} needs {:.0}%",
                 coverage * 100.0,
                 BANDS[band].0,
                 COVERAGE_NEEDED[band] * 100.0
@@ -245,6 +317,7 @@ pub fn cefr(store: &Store) -> Cefr {
             4 => out.extend(grammar_gaps(&states, ADVANCED, 4, now)),
             _ => {}
         }
+        out.extend(reading_gaps(&rows, band));
         out
     };
     let by_level = BANDS.iter().rposition(|b| level >= b.2).unwrap_or(0);
@@ -253,29 +326,102 @@ pub fn cefr(store: &Store) -> Cefr {
     while reached < by_level && gaps(reached + 1).is_empty() {
         reached += 1;
     }
-    let ceiling = BANDS.get(reached + 1).map(|b| b.2).unwrap_or(100.0);
-    let mut needs = Vec::new();
-    if reached + 1 < BANDS.len() {
-        if level < ceiling {
-            needs.push(format!("Level: you are at {level:.0}; {} starts at {ceiling:.0}", BANDS[reached + 1].0));
-        }
-        needs.extend(gaps(reached + 1));
+    (reached, by_level, gaps)
+}
+
+/// The band to show, and whether it has just changed.
+///
+/// The level moves with every sentence, but a band is a statement about a reader and should
+/// be steady. So the band shown is remembered. It rises as soon as everything the next band
+/// asks for is in place. It falls only when the level has dropped well below where the band
+/// starts: a bad day, or a slip in one piece of grammar, changes what is asked for next and
+/// not what has been reached. A learner who has just been placed is shown the band of the
+/// level they chose, on trust, until their work says otherwise.
+fn band_shown(store: &Store, reached: usize, by_level: usize) -> usize {
+    let level = store.ability().unwrap_or(START_LEVEL);
+    let kept: Option<usize> = store.pref("band").and_then(|v| v.parse().ok()).filter(|b| *b < BANDS.len());
+    let shown = match kept {
+        None => by_level,
+        Some(k) if reached > k => reached,
+        Some(k) if level < BANDS[k].2 - BAND_MARGIN => by_level.min(k.saturating_sub(1)),
+        Some(k) => k,
+    };
+    if kept != Some(shown) {
+        let _ = store.set_pref("band", &shown.to_string());
     }
+    shown
+}
+
+pub fn cefr(store: &Store) -> Cefr {
+    let level = store.ability().unwrap_or(START_LEVEL);
+    let (reached, by_level, gaps) = band_reached(store);
+    let shown = band_shown(store, reached, by_level);
+    let ceiling = BANDS.get(shown + 1).map(|b| b.2).unwrap_or(100.0);
+    let mut needs = Vec::new();
+    let mut checks = Vec::new();
+    if shown + 1 < BANDS.len() {
+        let next = BANDS[shown + 1].0;
+        let share = ((level - BANDS[shown].2) / (ceiling - BANDS[shown].2)).clamp(0.0, 1.0);
+        if level < ceiling {
+            needs.push(format!("Level: you are at {level:.0}; {next} starts at {ceiling:.0}"));
+        }
+        checks.push(Check {
+            kind: "level",
+            met: level >= ceiling,
+            detail: if level >= ceiling { format!("You handle Latin as hard as {next} asks") } else { format!("{:.0}% of the way to Latin as hard as {next} asks", share * 100.0) },
+        });
+        let rest = gaps(shown + 1);
+        for (kind, word, fine) in [
+            ("vocabulary", "Vocabulary: ", "The words you know cover enough of the text"),
+            ("grammar", "", "The grammar it rests on is in hand"),
+            ("reading", "Reading: ", "Your reading shows it: few words looked up, questions answered"),
+        ] {
+            let mine: Vec<&String> = rest
+                .iter()
+                .filter(|g| match kind {
+                    "grammar" => !g.starts_with("Vocabulary: ") && !g.starts_with("Reading: "),
+                    _ => g.starts_with(word),
+                })
+                .collect();
+            // Grammar is asked for from Gradus IV, reading from Gradus III.
+            if (kind == "grammar" && shown + 1 < 3) || (kind == "reading" && shown + 1 < 2) {
+                continue;
+            }
+            let said: Vec<String> = mine.iter().map(|g| g.strip_prefix(word).unwrap_or(g).to_string()).collect();
+            checks.push(Check { kind, met: mine.is_empty(), detail: if mine.is_empty() { fine.to_string() } else { upper_first(&said.join("; ")) } });
+        }
+        needs.extend(rest);
+    }
+    let held = shown + 1 < BANDS.len() && level >= ceiling;
+    let through = ((level - BANDS[shown].2) / (ceiling - BANDS[shown].2)).clamp(0.0, 1.0);
     Cefr {
-        band: BANDS[reached].0,
-        name: BANDS[reached].1,
-        provisional: store.counted_attempts() < 30,
-        progress: ((level - BANDS[reached].2) / (ceiling - BANDS[reached].2)).clamp(0.0, 1.0),
-        next: BANDS.get(reached + 1).map(|b| b.0),
+        index: shown,
+        step: BANDS[shown].0.trim_start_matches("Gradus "),
+        band: BANDS[shown].0,
+        name: BANDS[shown].1,
+        provisional: evidence(store) < SETTLING,
+        // With the level there and something else still wanted, the bar stops just short.
+        progress: if held { 0.95 } else { through },
+        next: BANDS.get(shown + 1).map(|b| b.0),
         needs,
-        held: reached < by_level,
+        held,
+        can: CAN_DO[shown],
+        checks,
+    }
+}
+
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
 }
 
 /// Whether a construction of this difficulty is taken as already met by a learner who
 /// starts at this level, before there is any evidence either way. It mirrors what is done
 /// for vocabulary, where the commonest words are assumed from the level: someone placed at
-/// A2 is not treated as new to the genitive, nor someone at B1 to the subjunctive.
+/// Gradus III is not treated as new to the genitive, nor someone at Gradus IV to the subjunctive.
 pub fn assumed_grammar(ability: f64, weight: f32) -> bool {
     match ability {
         a if a >= 68.0 => true,
@@ -284,6 +430,79 @@ pub fn assumed_grammar(ability: f64, weight: f32) -> bool {
         _ => false,
     }
 }
+
+/// How far one sentence can move the level, before the kind of work is allowed for.
+///
+/// It is large for the first thirty counted sentences, so that a learner who started too low
+/// or too high is soon where they belong, and then shrinks as the record grows: the more
+/// that is known about a reader, the less any one sentence should change the picture. It
+/// never shrinks to nothing, because a reader keeps changing. When the last eight results
+/// were all much better or much worse than a settled level would give, the level is plainly
+/// out of date and moves twice as fast until they are not.
+pub fn gain_for(counted: i64, recent: &[f64]) -> f64 {
+    let base = if counted < SETTLING { 6.0 } else { (3.0 / (1.0 + (counted - SETTLING) as f64 / 60.0).sqrt()).max(1.0) };
+    let mean = recent.iter().sum::<f64>() / recent.len().max(1) as f64;
+    if counted >= SETTLING && recent.len() >= 8 && !(0.45..=0.92).contains(&mean) {
+        return (base * 2.0).min(6.0);
+    }
+    base
+}
+
+/// Counted sentences before the level is taken as settled.
+const SETTLING: i64 = 30;
+
+fn gain(store: &Store) -> f64 {
+    gain_for(evidence(store), &store.recent_scores(8))
+}
+
+/// How much there is to go on: sentences that counted, and passages read with questions.
+pub fn evidence(store: &Store) -> i64 {
+    store.counted_attempts() + store.scalar("SELECT count(*) FROM attempts WHERE user_id=?1 AND mode='reading' AND detail LIKE '%\"asked\":%' AND detail NOT LIKE '%\"asked\":0,%'", vals![])
+}
+
+/// The level after one result: it moves by how far the result was from what a reader at
+/// that level would be expected to get on a sentence that hard.
+pub fn step(before: f64, k: f64, score: f64, difficulty: f64) -> f64 {
+    (before + k * (score - expected(before, difficulty))).clamp(0.0, 100.0)
+}
+
+/// How much each kind of work says about the reading level, as a share of what an unseen
+/// sentence translated in practice says. Everything trains words and skills; these are only
+/// about the level.
+pub fn weight(mode: &str) -> f64 {
+    match mode {
+        // An unseen sentence, chosen for the level, with nothing explained beforehand.
+        "adaptive" | "readthrough" => 1.0,
+        // A sentence of a passage just read: unseen in English, but its story is known.
+        "passage" => 0.7,
+        // Met before, or chosen for a word that is due, not for the level.
+        "review" => 0.5,
+        // The construction was explained on a card first, and every sentence has it.
+        "drill" | "contrast" => 0.5,
+        _ => 0.0,
+    }
+}
+
+/// A passage read with its questions, against a sentence translated: the same. The level
+/// is a reading level, and a passage is the reading itself. (One read with a single
+/// question counts for half: one answer chosen from four is thin.)
+const READING_WEIGHT: f64 = 1.0;
+/// Following a passage, with the dictionary to hand, is easier than translating a sentence
+/// of it exactly. A reader at the level of a passage is expected to answer about three
+/// questions in four on it, where they would translate a sentence that hard half right.
+const READING_EASE: f64 = 15.0;
+
+/// What moves the level and by how much, for showing to the learner: (activity, how much it
+/// counts, why). Kept beside the numbers it describes.
+pub const INFLUENCE: &[(&str, &str, &str)] = &[
+    ("A passage with its questions", "In full", "This is the reading itself. What counts is how many of the questions you answered and how few words you had to look up; reading the easier version first counts as help. With a single question it counts for half. A passage with every question right never lowers your level, and no passage can lift it far above its own difficulty."),
+    ("Translate, and reading a book by sentence", "In full", "An unseen sentence at your level, checked word by word: the check that what you follow, you follow exactly."),
+    ("A sentence translated after a passage", "Most", "You have not seen its English, but you know the story it comes from."),
+    ("Review", "Half", "You have met these sentences or their words before."),
+    ("Drills", "Half", "The construction is explained first, and every sentence has it."),
+    ("Skipping a practice sentence", "A little, downwards", "Sentences that look too hard are the ones that get skipped."),
+    ("Reading again, reading on, writing Latin, composed sentences, the forms warm-up, second tries", "Not at all", "They build your words and your skills, which the next band asks for, but they are not a test of unseen Latin."),
+];
 
 /// Result of one attempt, ready to be applied to the learner model.
 #[derive(Debug, Clone, Default)]
@@ -524,9 +743,10 @@ fn apply_inner(store: &Store, ex: &Exercise, mode: &str, answer: &str, detail: &
     let mut after = before;
     if out.counted {
         // The level moves fast at first and settles; a graded answer moves it more than a
-        // self-rating or a sentence given up on, which say less about what was understood.
-        let k = if store.counted_attempts() < 30 { 6.0 } else { 3.0 } * if out.evidence >= 1.0 { 1.0 } else { 0.6 };
-        after = (before + k * (out.score - expected(before, ex.difficulty))).clamp(0.0, 100.0);
+        // sentence given up on, which says less about what was understood; and each kind
+        // of work counts for what it is worth as evidence of reading unseen Latin.
+        let k = gain(store) * weight(mode) * if out.evidence >= 1.0 { 1.0 } else { 0.6 };
+        after = step(before, k, out.score, ex.difficulty);
         store.set_ability(after)?;
     }
     store.ux(
@@ -557,44 +777,200 @@ fn apply_inner(store: &Store, ex: &Exercise, mode: &str, answer: &str, detail: &
 /// would cost, so skipping the hard ones cannot hold a level up.
 pub fn skipped(store: &Store, ex: &Exercise) -> Result<()> {
     let before = store.ability().unwrap_or(START_LEVEL);
-    let k = if store.counted_attempts() < 30 { 6.0 } else { 3.0 };
-    store.set_ability(before - 0.25 * k * expected(before, ex.difficulty))
+    store.set_ability(before - 0.25 * gain(store) * expected(before, ex.difficulty))
 }
 
-/// A passage was read: recorded so the day's work and the activity chart include it.
-/// A passage was read. `asked` is how many questions were put about it and `right` how many
-/// were answered correctly; both are zero when there were none (the learner marked it
-/// themselves, read it again, or read on without questions).
-pub fn record_reading(store: &Store, first_id: i64, sentences: usize, followed: usize, again: bool, asked: usize, right: usize) -> Result<()> {
-    let score = if sentences == 0 { 0.0 } else { followed as f64 / sentences as f64 };
-    let detail = if asked > 0 { format!("{{\"asked\":{asked},\"right\":{right}}}") } else { String::new() };
+/// What one reading of a passage came to.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reading {
+    pub sentences: usize,
+    /// Sentences followed: all of them, less any the learner missed or marked.
+    pub followed: usize,
+    /// Running words in the passage.
+    pub words: usize,
+    /// Distinct words whose meaning was asked for.
+    pub lookups: usize,
+    /// Questions put, and how many were answered correctly (a partly right answer is half).
+    pub asked: usize,
+    pub right: f64,
+    pub again: bool,
+    /// True when the passage was read in an easier version first.
+    pub eased: bool,
+    /// Seconds from opening the passage to saying it was read, when that is believable.
+    pub secs: Option<i64>,
+}
+
+/// The time a passage took to read, if it can be taken at its word: not so short that it
+/// was not read, nor so long that the reader was away.
+pub fn reading_time(secs: i64, words: usize) -> Option<i64> {
+    let w = words as f64;
+    (words > 0 && secs as f64 >= w * 0.15 && secs as f64 <= w * 15.0).then_some(secs)
+}
+
+/// Words a minute over the last `n` first readings that were timed and read without the
+/// easier version, leaving out the most recent `skip`. None when there are none.
+pub fn pace(rows: &[ReadRow], skip: usize, n: usize) -> Option<f64> {
+    let (mut words, mut secs) = (0i64, 0i64);
+    for r in rows.iter().rev().filter(|r| r.first && !r.eased && r.secs.is_some()).skip(skip).take(n) {
+        words += r.words;
+        secs += r.secs.unwrap_or(0);
+    }
+    (secs > 0).then(|| 60.0 * words as f64 / secs as f64)
+}
+
+/// A passage was read: recorded so the day's work, the words read and the look-up rate can
+/// be shown. `asked` is zero when there were no questions (the learner marked it themselves,
+/// read it again, or read on without questions).
+pub fn record_reading(store: &Store, first_id: i64, difficulty: f64, r: &Reading) -> Result<()> {
+    let score = if r.sentences == 0 { 0.0 } else { r.followed as f64 / r.sentences as f64 };
+    let detail = serde_json::json!({"asked": r.asked, "right": r.right, "words": r.words, "lookups": r.lookups, "d": (difficulty * 10.0).round() / 10.0, "eased": r.eased, "secs": r.secs}).to_string();
     store.ux(
         "INSERT INTO attempts(user_id, ts, source, sentence_id, mode, answer, score, counted, hints, detail, tag) VALUES(?1,?2,'p',?3,?4,'',?5,0,?6,?7,NULL)",
-        vals![paths::now(), first_id, if again { "rereading" } else { "reading" }, score, sentences, detail],
+        vals![paths::now(), first_id, if r.again { "rereading" } else { "reading" }, score, r.sentences, detail],
     )?;
     Ok(())
 }
 
-/// The share of a passage's sentences to ask about. It starts at three in four and falls as
-/// the questions keep being answered correctly, so that a reader who is following the text
-/// is checked less and reads more. One slip in the recent passages brings it back up.
-pub fn question_share(store: &Store) -> f64 {
-    let rows = store.uq("SELECT detail FROM attempts WHERE user_id=?1 AND mode='reading' AND detail != '' ORDER BY ts DESC, id DESC LIMIT 5", vals![]);
-    let (mut asked, mut right) = (0i64, 0i64);
-    for r in &rows {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.s(0)) {
-            asked += v["asked"].as_i64().unwrap_or(0);
-            right += v["right"].as_i64().unwrap_or(0);
-        }
+/// One passage in the record of what was read: (time, first reading or not, words, look-ups,
+/// questions asked, questions right).
+#[derive(Debug, Clone, Copy)]
+pub struct ReadRow {
+    pub ts: i64,
+    pub first: bool,
+    pub words: i64,
+    pub lookups: Option<i64>,
+    pub asked: i64,
+    pub right: f64,
+    /// The average difficulty of its sentences, where it was recorded.
+    pub difficulty: Option<f64>,
+    /// True when it was read in easier Latin first.
+    pub eased: bool,
+    /// Seconds it took to read, where that was timed.
+    pub secs: Option<i64>,
+}
+
+/// Every passage read since `since`, oldest first. A passage recorded before words were
+/// counted is taken at ten words a sentence, with no look-up count.
+pub fn readings(store: &Store, since: i64) -> Vec<ReadRow> {
+    store
+        .uq("SELECT ts, mode, hints, detail FROM attempts WHERE user_id=?1 AND mode IN ('reading','rereading') AND ts >= ?2 ORDER BY ts, id", vals![since])
+        .iter()
+        .map(|r| {
+            let v: serde_json::Value = serde_json::from_str(&r.s(3)).unwrap_or(serde_json::Value::Null);
+            ReadRow {
+                ts: r.i(0),
+                first: r.s(1) == "reading",
+                words: v["words"].as_i64().unwrap_or(r.i(2) * 10),
+                lookups: v["lookups"].as_i64(),
+                asked: v["asked"].as_i64().unwrap_or(0),
+                right: v["right"].as_f64().unwrap_or(0.0),
+                difficulty: v["d"].as_f64(),
+                eased: v["eased"].as_bool().unwrap_or(false),
+                secs: v["secs"].as_i64(),
+            }
+        })
+        .collect()
+}
+
+/// Look-ups per hundred words over the last `n` first readings that counted them, leaving
+/// out the most recent `skip`. None when there are none.
+pub fn lookup_rate(rows: &[ReadRow], skip: usize, n: usize) -> Option<f64> {
+    let (mut words, mut lookups) = (0i64, 0i64);
+    for r in rows.iter().rev().filter(|r| r.first && r.lookups.is_some()).skip(skip).take(n) {
+        words += r.words;
+        lookups += r.lookups.unwrap_or(0);
     }
-    if rows.len() < 3 || asked < 6 {
+    (words > 0).then(|| 100.0 * lookups as f64 / words as f64)
+}
+
+/// How many questions on details a passage gets, as a share of the most: all of them at
+/// first, fewer as the questions keep being answered correctly, so that a reader who is
+/// following the text is checked less and reads more. A slip brings them back.
+pub fn question_share(store: &Store) -> f64 {
+    let rows = readings(store, 0);
+    let (mut passages, mut asked, mut right) = (0, 0i64, 0.0);
+    for r in rows.iter().rev().filter(|r| r.first && r.asked > 0).take(5) {
+        passages += 1;
+        asked += r.asked;
+        right += r.right;
+    }
+    if passages < 3 {
         return 0.75;
     }
-    match right as f64 / asked as f64 {
+    match right / asked as f64 {
         r if r >= 0.9 => 1.0 / 3.0,
         r if r >= 0.75 => 0.5,
         _ => 0.75,
     }
+}
+
+/// How far above a passage's own difficulty reading it can lift the level: a text shows
+/// nothing about what is harder than itself.
+const READING_REACH: f64 = 15.0;
+
+/// Move the level by a passage read with questions. Reading is what the level is a level
+/// of, so a passage counts as much as a sentence translated, and half as much when only one
+/// question was put. Words looked up count against it: a passage followed with a quarter of
+/// its words looked up was half read by the dictionary.
+pub fn apply_reading(store: &Store, difficulty: f64, r: &Reading) -> Result<(f64, f64)> {
+    let before = store.ability().unwrap_or(START_LEVEL);
+    if r.asked == 0 || r.words == 0 || r.again {
+        return Ok((before, before));
+    }
+    let understood = (r.right / r.asked as f64).clamp(0.0, 1.0);
+    // An easier version read first is help as well: it counts like a good many look-ups.
+    let helped = (r.lookups as f64 / r.words as f64 / 0.25).min(1.0).max(if r.eased { 0.6 } else { 0.0 });
+    let score = understood * (1.0 - 0.5 * helped);
+    let k = gain(store) * READING_WEIGHT * (r.asked.min(2) as f64 / 2.0);
+    let mut after = step(before, k, score, difficulty - READING_EASE);
+    if after > before {
+        after = after.min((difficulty + READING_REACH).max(before));
+    } else if understood >= 1.0 {
+        // Every question answered correctly never costs anything, however much help was
+        // taken: an easy passage read with help says little, but nothing against the reader.
+        after = before;
+    }
+    if (after - before).abs() > 1e-9 {
+        store.set_ability(after)?;
+    }
+    Ok((before, after))
+}
+
+/// The run of days up to today, the longest run, and the days off still in hand.
+///
+/// A day off does not break a run when there is one in hand: a week of days in a row earns
+/// one, and two can be held. That keeps the run a record of a habit, not a punishment for
+/// one missed evening. `days` are the learner's active days, in order.
+pub fn streak(days: &[i64], today: i64) -> (i64, i64, i64) {
+    let (mut run, mut best, mut spare, mut prev) = (0i64, 0i64, 0i64, i64::MIN);
+    let step = |run: &mut i64, spare: &mut i64| {
+        *run += 1;
+        if *run % 7 == 0 {
+            *spare = (*spare + 1).min(2);
+        }
+    };
+    for &d in days {
+        if prev != i64::MIN && d == prev {
+            continue;
+        }
+        let gap = if prev == i64::MIN { 0 } else { d - prev - 1 };
+        if prev == i64::MIN || gap > spare {
+            // Too long away: the run starts again. Days off in hand are kept.
+            run = 0;
+        } else {
+            spare -= gap;
+        }
+        step(&mut run, &mut spare);
+        best = best.max(run);
+        prev = d;
+    }
+    // Up to today: the days since the last active one must be covered too, except today
+    // itself, which is not over yet.
+    let gap = if prev == i64::MIN { i64::MAX } else { (today - prev - 1).max(0) };
+    if gap > spare {
+        return (0, best, spare);
+    }
+    (run, best, spare - gap)
 }
 
 pub fn record_probe(store: &Store, skill: &str, correct: bool) -> Result<()> {
@@ -765,6 +1141,86 @@ mod tests {
         assert_eq!(status_at(&SkillState { last_ts: now - 200 * DAY, ..lots }, now), Status::Rusty);
         // Weak skills stay weak however old the evidence.
         assert_eq!(status_at(&SkillState { ok: 1.0, bad: 4.0, last_ts: 0 }, now), Status::Weak);
+    }
+
+    #[test]
+    fn a_day_off_is_forgiven_once_a_week_has_been_kept() {
+        // Six days, a gap, then two: no day off was in hand, so the run starts again.
+        assert_eq!(streak(&[1, 2, 3, 4, 5, 6, 8, 9], 9), (2, 6, 0));
+        // Seven days earn one day off, which the gap on day 8 uses.
+        assert_eq!(streak(&[1, 2, 3, 4, 5, 6, 7, 9, 10], 10), (9, 9, 0));
+        // Today not yet done does not break the run; nor does yesterday missed, with one in hand.
+        assert_eq!(streak(&[1, 2, 3], 4), (3, 3, 0));
+        assert_eq!(streak(&[1, 2, 3], 5), (0, 3, 0));
+        assert_eq!(streak(&[1, 2, 3, 4, 5, 6, 7], 9), (7, 7, 0));
+        assert_eq!(streak(&[1, 2, 3, 4, 5, 6, 7], 10), (0, 7, 1));
+        assert_eq!(streak(&[], 10), (0, 0, 0));
+        // No more than two are held.
+        let month: Vec<i64> = (1..=30).collect();
+        assert_eq!(streak(&month, 30), (30, 30, 2));
+    }
+
+    #[test]
+    fn one_sentence_moves_the_level_less_as_the_record_grows_and_faster_when_it_is_out_of_date() {
+        let usual = [0.8; 8];
+        assert_eq!(gain_for(0, &[]), 6.0);
+        assert_eq!(gain_for(29, &usual), 6.0);
+        assert_eq!(gain_for(30, &usual), 3.0);
+        assert!(gain_for(90, &usual) < 2.2 && gain_for(210, &usual) < 1.6 && gain_for(210, &usual) > 1.4);
+        assert_eq!(gain_for(5000, &usual), 1.0, "it never shrinks to nothing");
+        // Eight results in a row far from what a settled level gives: twice as fast.
+        assert_eq!(gain_for(210, &[1.0; 8]), 2.0 * gain_for(210, &usual));
+        assert_eq!(gain_for(210, &[0.3; 8]), 2.0 * gain_for(210, &usual));
+        assert_eq!(gain_for(210, &[1.0; 7]), gain_for(210, &usual), "not on fewer than eight");
+        // A bad session of five, once settled, costs a few points and not a band.
+        let mut level = 50.0;
+        for _ in 0..5 {
+            level = step(level, gain_for(200, &usual), 0.2, 28.0);
+        }
+        assert!(50.0 - level < BAND_MARGIN, "{level}");
+    }
+
+    /// A made-up reader of a known ability works through practice as it is set (sentences
+    /// about 22 below the level), scoring as such a reader would, with the noise real
+    /// answers have. The level has to find them, from too low and from too high, and then
+    /// stay put.
+    #[test]
+    fn the_level_finds_a_reader_and_then_holds_steady() {
+        use rand::{Rng, SeedableRng};
+        for (start, truth) in [(8.0, 55.0), (62.0, 30.0), (40.0, 40.0)] {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+            let (mut level, mut recent, mut late): (f64, Vec<f64>, Vec<f64>) = (start, Vec::new(), Vec::new());
+            for n in 0..400 {
+                let difficulty = (level - 22.0).max(2.0);
+                // A sentence is mostly right or mostly wrong: scores cluster at the ends.
+                let p = expected(truth, difficulty);
+                let score: f64 = if rng.gen::<f64>() < p { rng.gen_range(0.85..1.0) } else { rng.gen_range(0.1..0.55) };
+                let last: Vec<f64> = recent.iter().rev().take(8).copied().collect();
+                level = step(level, gain_for(n, &last), score, difficulty);
+                recent.push(score);
+                if n >= 250 {
+                    late.push(level);
+                }
+            }
+            let mean = late.iter().sum::<f64>() / late.len() as f64;
+            let spread = (late.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / late.len() as f64).sqrt();
+            // The scores above average a little under what `expected` gives a reader, so the
+            // level settles a little under the truth: within a few points is the claim.
+            assert!((mean - truth).abs() < 8.0, "from {start}, a reader at {truth} was put at {mean:.1}");
+            assert!(spread < BAND_MARGIN, "from {start}, the settled level wandered by {spread:.1}");
+        }
+    }
+
+    #[test]
+    fn a_reading_is_timed_only_when_the_time_is_believable() {
+        assert_eq!(reading_time(60, 50), Some(60));
+        assert_eq!(reading_time(3, 50), None, "not read");
+        assert_eq!(reading_time(3600, 50), None, "left open");
+        let row = |words, secs, eased| ReadRow { ts: 0, first: true, words, lookups: Some(0), asked: 1, right: 1.0, difficulty: None, eased, secs };
+        let rows = [row(60, Some(120), false), row(50, None, false), row(40, Some(10), true), row(90, Some(60), false)];
+        assert_eq!(pace(&rows, 0, 5), Some(50.0), "150 words in three minutes; the untimed and the eased are left out");
+        assert_eq!(pace(&rows, 1, 5), Some(30.0));
+        assert_eq!(pace(&[], 0, 5), None);
     }
 
     #[test]

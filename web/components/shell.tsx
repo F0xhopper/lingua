@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Home, Library, LogOut, Moon, MoreHorizontal, PenLine, Search, Settings, Sun, X } from "lucide-react";
-import { TutorMark } from "@/components/ornaments";
+import { Owl } from "@/components/ornaments";
 import { Palette } from "@/components/palette";
 import { Shortcuts } from "@/components/shortcuts";
 import { Tutor } from "@/components/tutor";
@@ -151,7 +151,7 @@ function Frame({ children }: { children: ReactNode }) {
     void supabase()?.auth.getUser().then(({ data }) => setEmail(data.user?.email ?? null));
   }, []);
 
-  const inSession = Boolean((view?.session && view.session.phase !== "summary") || view?.passage);
+  const inSession = Boolean((view?.session && view.session.phase !== "summary") || (view?.passage && view.passage.phase !== "done"));
   // What is waiting for review is shown beside Practise, where reviewing is done.
   const due = view?.due ?? 0;
   const signOut = async () => {
@@ -244,7 +244,7 @@ function Frame({ children }: { children: ReactNode }) {
           <div className="ml-auto flex items-center gap-1">
             {/* The mark is a circle set the same distance from the top, bottom and left of the pill. */}
             <button ref={tutorButton} className="btn btn-sm mr-1 !pl-1 max-sm:!pr-1" onClick={() => (tutor ? closeTutor() : setTutor(true))} aria-label="Ask the Latin tutor" aria-pressed={tutor}>
-              <TutorMark size={26} round />
+              <Owl size={26} round mood={tutor ? "glad" : "calm"} />
               <span className="hidden sm:inline">Ask tutor</span>
             </button>
             <button className="btn btn-icon btn-quiet" onClick={() => setPalette(true)} aria-label="Search and commands" title="Search (⌘K)">

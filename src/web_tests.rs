@@ -50,6 +50,7 @@ fn pg_pool() -> Option<&'static db::PgPool> {
         .unwrap();
         pg.batch(include_str!("../supabase/migrations/20261119000000_lingua.sql")).expect("the migration applies");
         pg.batch(include_str!("../supabase/migrations/20261120000000_tutor_log.sql")).expect("the tutor log migration applies");
+        pg.batch(include_str!("../supabase/migrations/20261121000000_question_cache.sql")).expect("the question cache migration applies");
         Some(pool)
     })
     .as_ref()
@@ -130,6 +131,12 @@ fn lemma_at(store: &Store, i: usize) -> String {
     State::load(store).session.unwrap().ex.unwrap().words[i].lemma.clone()
 }
 
+/// True when no two sentences of the passage on screen show the same English.
+fn english_once(v: &Value) -> bool {
+    let shown: Vec<&str> = v["passage"]["sentences"].as_array().unwrap().iter().filter_map(|x| x["reference"].as_str()).collect();
+    !shown.is_empty() && shown.windows(2).all(|w| w[0] != w[1])
+}
+
 fn phase(v: &Value) -> &str {
     v["session"]["phase"].as_str().unwrap_or("none")
 }
@@ -166,7 +173,7 @@ fn a_new_learner_starts_at_the_bottom_and_is_given_a_plan() {
     assert_eq!(t["placements"].as_array().unwrap().len(), crate::engine::PLACEMENTS.len());
     assert!(!t["plan"].as_array().unwrap().is_empty());
     assert_eq!(s.ability(), Some(learner::START_LEVEL));
-    assert_eq!((t["cefr"]["band"].clone(), t["cefr"]["provisional"].clone()), (json!("A1"), json!(true)));
+    assert_eq!((t["cefr"]["band"].clone(), t["cefr"]["provisional"].clone()), (json!("Gradus II"), json!(true)));
     // The first sentences are among the very easiest in the corpus.
     let (_, v) = act(&s, 0.0, Action::Practise);
     assert!(v["session"]["exercise"]["difficulty"].as_f64().unwrap() < 20.0);
@@ -184,7 +191,7 @@ fn a_new_learner_starts_at_the_bottom_and_is_given_a_plan() {
     let mut st = State::load(&s);
     Engine::new(&s, false).restart_level(&mut st).unwrap();
     assert_eq!(s.ability(), Some(learner::START_LEVEL));
-    assert!(st.session.is_none() && st.notice.as_deref().unwrap().contains("start of A1"));
+    assert!(st.session.is_none() && st.notice.as_deref().unwrap().contains("start of Gradus II"));
     assert_eq!(s.counted_attempts(), 1);
     e.set_settings(&json!({"level": 20.0})).unwrap();
     let t = Engine::new(&s, false).today(&State::default());
@@ -273,6 +280,8 @@ fn looked_up_tapped_and_unsure_words_are_all_stored_for_review() {
     assert!(v["session"]["exercise"]["words"][1]["gloss"].is_null());
     let lemma = |i: usize| lemma_at(&s, i);
     let (a, b, c) = (lemma(0), lemma(1), lemma(n - 1));
+    // A word never met before is free to look up; any other costs a little.
+    let free = State::load(&s).session.unwrap().free.contains(&a);
     answered(&s, r, 3, vec![n - 1]);
     let tracked: Vec<String> = s.tracked_words().into_iter().map(|w| w.lemma).collect();
     for l in [&a, &b, &c] {
@@ -282,7 +291,7 @@ fn looked_up_tapped_and_unsure_words_are_all_stored_for_review() {
     assert!(!known.contains(&a) && !known.contains(&b) && !known.contains(&c), "stored words are not known");
     // One lookup costs a little; the unsure mark and the tapped word cost nothing.
     let score = s.attempts_since(0)[0].2;
-    assert!((score - 0.70).abs() < 1e-6, "0.75 less one hint, got {score}");
+    assert!((score - if free { 0.75 } else { 0.70 }).abs() < 1e-6, "0.75, less one hint unless the word was new: got {score}");
     // The Words page lists them, due tomorrow.
     let w = Engine::new(&s, false).words();
     assert_eq!(w["due"], 0);
@@ -561,14 +570,23 @@ fn reading_a_passage_keeps_the_place_and_schedules_it_to_be_read_again() {
     assert_eq!(v["passage"]["phase"], "again", "{}", phase(&v));
     assert_eq!(phase(&v), "summary", "the summary waits behind the read-through");
     assert_eq!(v["passage"]["sentences"].as_array().unwrap().len(), 4);
-    assert!(v["passage"]["sentences"].as_array().unwrap().iter().all(|x| x["reference"].is_string()));
+    // The English of a verse is given once, under the last of its sentences.
+    assert!(v["passage"]["sentences"].as_array().unwrap().last().unwrap()["reference"].is_string());
+    assert!(english_once(&v), "no English is shown twice running");
     assert!(v["passage"]["sentences"][3]["words"][0]["gloss"].is_string() && v["passage"]["sentences"][3]["words"][0]["parse"].is_string());
     act(&s, r, Action::PGloss { pos: 0 });
     assert_eq!(s.lemmas_tracked(), tracked);
+    // Done: one ending, saying what the reading came to, with the translations folded in.
     let (_, v) = act(&s, r, Action::PDone);
+    assert_eq!(v["passage"]["phase"], "done");
+    assert!(v["session"].is_null(), "the sentences translated are part of the passage's ending");
+    let recap = &v["passage"]["recap"];
+    assert_eq!((recap["translated"].clone(), recap["lookups"].clone()), (json!(2), json!(1)));
+    assert!(recap["words"].as_i64().unwrap() >= 12 && recap["words_today"] == recap["words"] && recap["rate"].as_f64().unwrap() > 0.0);
+    assert!(recap["milestones"].as_array().unwrap().iter().any(|m| m == "Your first passage"), "{recap}");
+    assert!(Engine::new(&s, false).today(&State::load(&s))["active"].is_null(), "a finished passage is not something to resume");
+    let (_, v) = act(&s, r, Action::Close);
     assert!(v["passage"].is_null());
-    assert_eq!(phase(&v), "summary");
-    act(&s, r, Action::Close);
 
     // Leaving the translations untouched still ends with the read-through.
     act(&s, r, Action::Read { book_id: Some(book) });
@@ -578,7 +596,8 @@ fn reading_a_passage_keeps_the_place_and_schedules_it_to_be_read_again() {
     assert!(v["session"].is_null());
     assert_eq!(v["passage"]["phase"], "again");
     let (_, v) = act(&s, r, Action::PDone);
-    assert!(v["passage"].is_null() && v["notice"].as_str().unwrap().contains("Passage read"));
+    assert_eq!((v["passage"]["phase"].clone(), v["passage"]["recap"]["translated"].clone()), (json!("done"), json!(0)));
+    act(&s, r, Action::Close);
     s.ux("DELETE FROM rereads WHERE user_id=?1 AND first_id > (SELECT min(first_id) FROM rereads WHERE user_id=?1)", vals![]).unwrap();
 
     // Three days on it is offered again; rereading has no questions and moves no bookmark.
@@ -591,8 +610,8 @@ fn reading_a_passage_keeps_the_place_and_schedules_it_to_be_read_again() {
     assert_eq!(v["passage"]["reread"], true);
     assert_eq!(v["passage"]["sentences"].as_array().unwrap().len(), 4);
     let (_, v) = act(&s, r, Action::PProceed);
-    assert!(v["passage"].is_null());
-    assert!(v["notice"].as_str().unwrap().contains("read again"));
+    assert_eq!(v["passage"]["phase"], "done", "read again: it is simply done");
+    assert!(v["passage"]["recap"]["words"].as_i64().unwrap() > 0);
     assert_eq!(s.bookmark(book), mark);
     assert!(s.reread_due().is_none());
     assert_eq!(s.scalar("SELECT stage FROM rereads WHERE user_id=?1", vec![]), 1, "it returns once more, later");
@@ -638,6 +657,117 @@ fn passage_questions_arrive_in_the_background_and_decide_what_is_translated() {
 }
 
 #[test]
+fn reading_a_passage_moves_the_level_and_credits_every_sentence_followed() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let book = s.books().unwrap()[0].id;
+    let qs = || vec![
+        PQuestion { question: "What is it about?".into(), sentence: 0, answer: "A".into(), options: vec!["A".into(), "B".into(), "C".into(), "D".into()] },
+        PQuestion { question: "Who?".into(), sentence: 1, answer: "He".into(), options: vec![] },
+    ];
+    let read = |whole: &str, lookup: bool| {
+        let (job, _) = act_ai(&s, r, Action::Read { book_id: Some(book) });
+        match job {
+            Some(Job::Questions { seq, .. }) => {
+                complete(&s, r, Done::Questions { seq, res: Ok(qs()) });
+            }
+            // The same passage read by a second learner would find the questions kept.
+            None => {}
+            _ => panic!("expected a questions job"),
+        }
+        if lookup {
+            act_ai(&s, r, Action::PGloss { pos: 0 });
+        }
+        act_ai(&s, r, Action::PProceed);
+        let (job, _) = act_ai(&s, r, Action::PAnswers { answers: vec![whole.into(), "He".into()] });
+        let Some(Job::Check { seq, .. }) = job else { panic!("expected a checking job") };
+        complete(&s, r, Done::Checked { seq, res: Ok(vec![PResult { result: "correct".into(), comment: String::new() }]) });
+        let lemmas: Vec<Vec<String>> = State::load(&s).passage.unwrap().sents.iter().map(|e| e.words.iter().map(|w| w.lemma.clone()).collect()).collect();
+        act_ai(&s, r, Action::PFinish { unsure: vec![] });
+        let (_, v) = act_ai(&s, r, Action::PDone);
+        act_ai(&s, r, Action::Close);
+        (lemmas, v["passage"]["recap"].clone())
+    };
+    let credit = |l: &str| s.uq("SELECT ok FROM vocab WHERE user_id=?1 AND lemma=?2", vals![l]).first().map(|x| x.f(0)).unwrap_or(0.0);
+
+    // Followed, with nothing looked up: the level rises, and the words of every sentence
+    // are credited, those of the sentence asked about more than the rest.
+    let before = s.ability().unwrap();
+    let (lemmas, recap) = read("A", false);
+    assert!(s.ability().unwrap() > before, "reading well moves the level up");
+    assert!((recap["level_before"].as_f64().unwrap() - before).abs() < 0.01 && (recap["level_after"].as_f64().unwrap() - s.ability().unwrap()).abs() < 0.01, "{recap}");
+    assert!(credit(&lemmas[0][0]) >= 0.5, "the sentence asked about");
+    let only_in = |ls: &[Vec<String>], i: usize| ls[i].iter().find(|l| ls.iter().enumerate().all(|(j, o)| j == i || !o.contains(l))).cloned();
+    let unasked = (1..lemmas.len()).find_map(|i| only_in(&lemmas, i)).expect("a word only in one sentence nobody asked about");
+    let unasked = &unasked;
+    assert!(credit(unasked) > 0.3 && credit(unasked) < 0.5, "a sentence not asked about is still taken as read: {}", credit(unasked));
+
+    // The whole-passage question missed: the level falls, and what was not asked about
+    // earns nothing.
+    let before = s.ability().unwrap();
+    let had: std::collections::HashSet<String> = s.uq("SELECT lemma FROM vocab WHERE user_id=?1", vec![]).iter().map(|x| x.s(0)).collect();
+    let (lemmas, recap) = read("B", true);
+    assert!(s.ability().unwrap() < before, "a passage not followed moves the level down");
+    assert_eq!(recap["lookups"], 1);
+    let new_here = (1..lemmas.len()).flat_map(|i| lemmas[i].iter()).filter(|l| !had.contains(*l) && !lemmas[0].contains(l)).count();
+    let credited = (1..lemmas.len()).flat_map(|i| lemmas[i].iter()).filter(|l| !had.contains(*l) && !lemmas[0].contains(l) && credit(l) > 0.0).count();
+    assert!(new_here > 0 && credited == 0, "nothing is credited in sentences nobody asked about when the passage was not followed");
+
+    // Reading cannot lift the level far above what the text itself demands.
+    let hard = s.corpus.query_row("SELECT avg(difficulty) FROM sentences WHERE book_id=?1", [book], |x| x.get::<_, f64>(0)).unwrap();
+    s.set_ability(hard + 40.0).unwrap();
+    let before = s.ability().unwrap();
+    read("A", false);
+    assert!(s.ability().unwrap() <= before, "an easy passage read well says nothing about a level far above it");
+
+    // The questions were kept, for whoever reads those passages next: they do not wait.
+    assert!(s.db.query("SELECT questions FROM question_cache", &[]).unwrap().len() >= 3);
+    s.clear_bookmark(book).unwrap();
+    s.set_ability(20.0).unwrap();
+    let (job, v) = act_ai(&s, r, Action::Read { book_id: Some(book) });
+    assert!(job.is_none(), "the first passage again: its questions are already written");
+    let (_, v2) = act_ai(&s, r, Action::PProceed);
+    assert_eq!((v["passage"]["waiting"].clone(), v2["passage"]["phase"].clone()), (json!(false), json!("questions")));
+}
+
+#[test]
+fn a_passage_can_be_read_in_easier_latin_first_and_that_counts_as_help() {
+    let Some((s, r)) = placed(0.0) else { return };
+    let book = s.books().unwrap()[0].id;
+    act_ai(&s, r, Action::Read { book_id: Some(book) });
+    let (job, v) = act_ai(&s, r, Action::PEasier);
+    let Some(Job::Easier { seq, sents }) = job else { panic!("expected the easier version to be asked for") };
+    assert_eq!(v["passage"]["easier"]["waiting"], true);
+    let word = |f: &str| crate::ai::ComposedWord { form: f.into(), lemma: f.to_lowercase(), parse: "noun".into(), gloss: "a gloss".into() };
+    let list: Vec<crate::ai::Easier> = sents.iter().map(|_| crate::ai::Easier { latin: "Deus, qui est, bonus est.".into(), words: ["Deus", "qui", "est", "bonus", "est"].map(word).to_vec() }).collect();
+    let v = complete(&s, r, Done::Easier { seq, res: Ok(list) });
+    let easy = v["passage"]["easier"]["sentences"].as_array().unwrap();
+    assert_eq!(easy.len(), sents.len(), "one easier sentence for each of the passage's");
+    let marks: Vec<&str> = easy[0]["words"].as_array().unwrap().iter().map(|w| w["after"].as_str().unwrap()).collect();
+    assert_eq!(marks, ["," , "", ",", "", "."], "the punctuation is found from the sentence as written");
+    assert!(easy[0]["words"][0]["gloss"].is_string(), "its words open freely");
+    // Asking again does nothing, and a second reader of the same passage does not wait.
+    assert!(act_ai(&s, r, Action::PEasier).0.is_none());
+    act_ai(&s, r, Action::Close);
+    s.clear_bookmark(book).unwrap();
+    act_ai(&s, r, Action::Read { book_id: Some(book) });
+    let (job, v) = act_ai(&s, r, Action::PEasier);
+    assert!(job.is_none() && v["passage"]["easier"]["sentences"].is_array(), "kept for whoever reads it next");
+    // Read with that help, a passage says less about the level than one read without.
+    let helped = learner::Reading { sentences: 4, followed: 4, words: 40, lookups: 0, asked: 2, right: 2.0, again: false, eased: true, secs: None };
+    let alone = learner::Reading { eased: false, ..helped };
+    let gain = |x: &learner::Reading| {
+        s.set_ability(20.0).unwrap();
+        learner::apply_reading(&s, 20.0, x).unwrap().1 - 20.0
+    };
+    assert!(gain(&helped) < gain(&alone) && gain(&helped) >= 0.0 && gain(&alone) > 0.0);
+    // Without the model there is nothing to ask for.
+    act(&s, r, Action::Close);
+    act(&s, r, Action::Read { book_id: Some(book) });
+    let (job, v) = act(&s, r, Action::PEasier);
+    assert!(job.is_none() && v["notice"].as_str().is_some() && v["passage"]["easier"].is_null());
+}
+
+#[test]
 fn a_wrong_answer_on_a_passage_asks_for_one_translation_and_no_more() {
     let Some((s, r)) = placed(1.0) else { return };
     s.set_pref("passage_length", "6").unwrap();
@@ -673,7 +803,9 @@ fn a_wrong_answer_on_a_passage_asks_for_one_translation_and_no_more() {
     // Then the passage once more, with its English.
     let v = Engine::new(&s, true).view(&State::load(&s));
     assert_eq!(v["passage"]["phase"], "again");
-    assert!(v["passage"]["sentences"].as_array().unwrap().iter().all(|x| x["reference"].is_string()));
+    // The English of a verse is given once, under the last of its sentences.
+    assert!(v["passage"]["sentences"].as_array().unwrap().last().unwrap()["reference"].is_string());
+    assert!(english_once(&v), "no English is shown twice running");
 }
 
 #[test]
@@ -949,7 +1081,7 @@ async fn the_api_runs_a_whole_session_over_http() {
     let (_, v, _) = call(&app, "GET", "/api/config", None, None).await;
     assert_eq!(v, json!({"auth": "dev", "ai": true}));
     let (_, v, _) = call(&app, "GET", "/api/today", None, None).await;
-    assert_eq!((v["level"].clone(), v["cefr"]["band"].clone()), (json!(8.0), json!("A1")), "a new learner starts at the bottom");
+    assert_eq!((v["level"].clone(), v["cefr"]["band"].clone()), (json!(8.0), json!("Gradus II")), "a new learner starts at the bottom");
     let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "practice_goal": 3, "explain_new": false}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["practice_goal"], 3);
@@ -985,7 +1117,7 @@ async fn the_api_runs_a_whole_session_over_http() {
     // Starting again keeps the history but goes back to the bottom.
     let (st, v, _) = call(&app, "POST", "/api/level/reset", None, None).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(v["notice"].as_str().unwrap().contains("start of A1"));
+    assert!(v["notice"].as_str().unwrap().contains("start of Gradus II"));
     let (_, t, _) = call(&app, "GET", "/api/today", None, None).await;
     assert_eq!((t["level"].clone(), t["year_total"].clone()), (json!(8.0), json!(3)));
     // Erasing removes everything.
@@ -1473,23 +1605,42 @@ fn a_right_answer_moves_the_level_and_skills_get_a_score() {
 }
 
 #[test]
-fn the_cefr_style_level_needs_level_vocabulary_and_grammar_together() {
+fn a_band_needs_level_vocabulary_grammar_and_reading_and_does_not_come_and_go() {
     let Some(s) = store() else { return };
+    let placed = |level: f64| {
+        s.place(level).unwrap();
+        learner::cefr(&s)
+    };
     let at = |level: f64| {
         s.set_ability(level).unwrap();
         learner::cefr(&s)
     };
-    assert_eq!(at(5.0).band, "Pre-A1");
-    let a1 = at(20.0);
-    assert_eq!((a1.band, a1.name, a1.next), ("A1", "Beginner", Some("A2")));
+    let read = |n: usize, difficulty: f64, lookups: usize, right: f64, eased: bool| {
+        for _ in 0..n {
+            learner::record_reading(&s, 1, difficulty, &learner::Reading { sentences: 6, followed: 6, words: 60, lookups, asked: 2, right, again: false, eased, secs: None }).unwrap();
+        }
+    };
+    assert_eq!(placed(5.0).band, "Gradus I");
+    let a1 = placed(20.0);
+    assert_eq!((a1.band, a1.name, a1.next), ("Gradus II", "Beginner", Some("Gradus III")));
     assert!(a1.provisional, "before any graded work it only reflects placement");
     assert!(a1.progress > 0.8 && a1.progress < 0.9, "20 is most of the way from 8 to 22: {}", a1.progress);
-    assert!(a1.needs.iter().any(|n| n.starts_with("Level: you are at 20; A2 starts at 22")));
-    // A level in the A2 range is not enough on its own: the vocabulary has to have been shown.
-    let no_words = at(40.0);
-    assert_eq!((no_words.band, no_words.held), ("A1", true));
-    assert!(no_words.needs.iter().any(|n| n.starts_with("Vocabulary: words you have shown you know cover")), "{:?}", no_words.needs);
-    // Mark the commonest words as read correctly three times each.
+    assert!(a1.needs.iter().any(|n| n.starts_with("Level: you are at 20; Gradus III starts at 22")));
+    assert_eq!(a1.checks.iter().map(|c| c.kind).collect::<Vec<_>>(), ["level", "vocabulary", "reading"], "what Gradus III asks for");
+
+    // From there the level is not enough on its own. The common words must not keep being
+    // looked up, and the band has to have been shown in reading.
+    {
+        let mut st = s.corpus.prepare("SELECT lemma FROM lemmas WHERE rank <= 300").unwrap();
+        let lemmas: Vec<String> = st.query_map([], |r| r.get(0)).unwrap().flatten().collect();
+        for l in lemmas {
+            learner::lapse_lemma(&s, &l).unwrap();
+        }
+    }
+    let held = at(40.0);
+    assert_eq!((held.band, held.held, held.progress), ("Gradus II", true, 0.95), "the bar stops just short while something is wanted");
+    assert!(held.needs.iter().any(|n| n.starts_with("Vocabulary: the words you know cover")), "{:?}", held.needs);
+    assert!(held.needs.iter().any(|n| n.starts_with("Reading: 0 of 3 passages read with their questions")), "{:?}", held.needs);
     let learn = |upto: i64| {
         let mut st = s.corpus.prepare("SELECT lemma FROM lemmas WHERE rank <= ?1").unwrap();
         let lemmas: Vec<String> = st.query_map([upto], |r| r.get(0)).unwrap().flatten().collect();
@@ -1498,46 +1649,95 @@ fn the_cefr_style_level_needs_level_vocabulary_and_grammar_together() {
         }
     };
     learn(500);
-    assert_eq!(at(40.0).band, "A2");
+    // Passages read in the easier version first do not show it; nor do ones full of look-ups.
+    read(3, 20.0, 0, 2.0, true);
+    assert_eq!(at(40.0).band, "Gradus II");
+    read(3, 20.0, 12, 2.0, false);
+    let many = at(40.0);
+    assert!(many.band == "Gradus II" && many.needs.iter().any(|n| n.contains("words in a hundred looked up")), "{:?}", many.needs);
+    read(5, 20.0, 2, 2.0, false);
+    let a2 = at(40.0);
+    assert_eq!((a2.band, a2.held), ("Gradus III", false));
+    assert!(a2.can.contains("John"));
 
-    // A level in the B1 range is not enough without evidence on the core grammar.
+    // Gradus IV asks for its grammar too, and for reading as hard as Gradus IV reading is.
     let held = at(62.0);
-    assert_eq!(held.band, "A2");
-    assert!(held.held);
+    assert_eq!((held.band, held.held), ("Gradus III", true));
     assert!(held.needs.iter().any(|n| n.starts_with("Not enough evidence yet on:")), "{:?}", held.needs);
-    // With the core grammar tested and sound, and a wider vocabulary, the same level reads as B1.
+    assert!(held.needs.iter().any(|n| n.starts_with("Reading: 0 of 3 passages of Gradus IV difficulty")), "{:?}", held.needs);
+    assert_eq!(held.checks.iter().map(|c| (c.kind, c.met)).collect::<Vec<_>>(), [("level", true), ("vocabulary", true), ("grammar", false), ("reading", false)]);
     learn(1200);
     for id in ["case.gen", "case.dat", "case.abl", "tense.imperfect", "tense.perfect", "mood.subjunctive", "mood.participle"] {
         for _ in 0..6 {
             learner::record_skill(&s, id, 1.0, 1.0).unwrap();
         }
     }
+    assert_eq!(at(62.0).band, "Gradus III", "the grammar is there, the reading is not");
+    read(5, 40.0, 1, 1.0, false);
+    let low = at(62.0);
+    assert!(low.band == "Gradus III" && low.needs.iter().any(|n| n.contains("of the questions on your last passages answered")), "{:?}", low.needs);
+    read(5, 40.0, 1, 2.0, false);
     let b1 = at(62.0);
-    assert_eq!((b1.band, b1.held), ("B1", false));
-    // One weak core skill takes it away again, and is named.
+    assert_eq!((b1.band, b1.held), ("Gradus IV", false));
+
+    // Once reached, a band is steady. The level slipping under its start does not take it
+    // away, nor does one piece of grammar going wrong: those change what is asked for next.
+    let slipped = at(39.0);
+    assert_eq!((slipped.band, slipped.progress), ("Gradus IV", 0.0));
     for _ in 0..12 {
         learner::record_skill(&s, "case.dat", 0.0, 1.0).unwrap();
     }
+    assert_eq!(at(45.0).band, "Gradus IV");
+    // Well below, it goes: the level has plainly moved.
+    assert_eq!(at(36.0).band, "Gradus III");
+    // And it comes back only when everything Gradus IV asks for is in place again.
     let back = at(62.0);
-    assert_eq!(back.band, "A2");
+    assert_eq!(back.band, "Gradus III");
     assert!(back.needs.iter().any(|n| n == "These are still weak: dative"), "{:?}", back.needs);
 
-    // The text cannot show more than B2, however high the level.
-    learn(4000);
-    for id in ["case.dat", "syn.abl_absolute", "syn.aci", "syn.quod_statement", "syn.ut_purpose", "syn.cum_clause", "syn.conditional"] {
-        for _ in 0..40 {
-            learner::record_skill(&s, id, 1.0, 1.0).unwrap();
-        }
-    }
-    let top = at(100.0);
-    assert_eq!((top.band, top.next), ("B2", None));
-    assert!(top.needs.is_empty());
+    // A learner who says where they are is shown that band, on trust, until their work says otherwise.
+    assert_eq!(placed(62.0).band, "Gradus IV");
+    // The text cannot show more than Gradus V, however high the level.
+    let top = placed(100.0);
+    assert_eq!((top.band, top.next), ("Gradus V", None));
+    assert!(top.needs.is_empty() && top.checks.is_empty());
     let v = Engine::new(&s, false).today(&State::default());
-    assert_eq!(v["cefr"]["band"], "B2");
+    assert_eq!(v["cefr"]["band"], "Gradus V");
     assert_eq!(Engine::new(&s, false).progress()["cefr"]["name"], "Upper intermediate");
 }
 
-// ---------------------------------------------------------------- fixes from the review
+#[test]
+fn each_kind_of_work_moves_the_level_by_what_it_is_worth() {
+    let Some((s, r)) = placed(0.0) else { return };
+    // The same result on the same sentence, in each kind of session.
+    let ex = s.load(Source::Vulgate, select::near(&s, 30.0, &[]).unwrap()).unwrap();
+    let moved = |mode: &str| {
+        s.set_ability(30.0).unwrap();
+        let out = learner::Outcome { score: 1.0, counted: true, evidence: 1.0, ..Default::default() };
+        learner::apply(&s, &ex, mode, "", "", &out).unwrap().after - 30.0
+    };
+    let full = moved("adaptive");
+    assert!(full > 0.5, "{full}");
+    assert!((moved("readthrough") - full).abs() < 1e-6);
+    assert!((moved("passage") / full - 0.7).abs() < 0.02, "{}", moved("passage") / full);
+    assert!((moved("review") / full - 0.5).abs() < 0.02 && (moved("drill") / full - 0.5).abs() < 0.02 && (moved("contrast") / full - 0.5).abs() < 0.02);
+    assert_eq!(moved("compose"), 0.0);
+    // Reading is what the level is a level of: a passage followed, with nothing looked up,
+    // moves it as a sentence does, half as far on a single question, and less with look-ups.
+    let read = |asked: usize, lookups: usize| {
+        s.set_ability(30.0).unwrap();
+        let r = learner::Reading { sentences: 6, followed: 6, words: 60, lookups, asked, right: asked as f64, again: false, eased: false, secs: None };
+        learner::apply_reading(&s, 30.0, &r).unwrap().1 - 30.0
+    };
+    assert!(read(2, 0) > 0.4 * full && read(2, 0) <= full, "{} against {full}", read(2, 0));
+    assert!((read(1, 0) / read(2, 0) - 0.5).abs() < 0.02);
+    assert!(read(2, 6) < read(2, 0));
+    // The progress page says the same, from the same place.
+    let p = Engine::new(&s, false).progress();
+    let said = p["influence"].as_array().unwrap();
+    assert!(said.len() >= 6 && said.iter().all(|x| x["what"].is_string() && x["share"].is_string() && x["why"].is_string()));
+    let _ = r;
+}
 
 #[test]
 fn a_second_try_and_a_skip_say_nothing_new_but_looked_up_words_are_kept() {
@@ -1883,52 +2083,69 @@ fn practice_is_a_short_check_drawn_mostly_from_the_book_being_read() {
 // ---------------------------------------------------------------- placement, writing, the plan
 
 #[test]
-fn the_placement_check_climbs_or_falls_and_leaves_no_record_but_the_level() {
+fn the_placement_check_asks_what_each_sentence_says_and_leaves_no_record_but_the_level() {
     let Some(s) = store() else { return };
+    // The right answer is on the server only: the page is shown the choices and no more.
+    let right = || State::load(&s).session.unwrap().probe.unwrap().correct;
     let (_, v) = act(&s, 0.0, Action::Placement);
-    assert_eq!((v["session"]["mode"].clone(), v["session"]["target"].clone()), (json!("placement"), json!(6)));
+    assert_eq!((v["session"]["mode"].clone(), v["session"]["target"].clone()), (json!("placement"), json!(8)));
     let mut hardest: f64 = 0.0;
     let mut v = v;
-    for i in 0..6 {
-        assert_eq!(phase(&v), "answering", "sentence {i}");
+    for i in 0..8 {
+        assert_eq!(phase(&v), "spot", "sentence {i}: a question, not a translation to rate");
+        let options = v["session"]["probe"]["options"].as_array().unwrap();
+        assert_eq!(options.len(), 5, "four verses to choose from, and a way to say there is no telling");
+        assert_eq!(options[4], "I cannot tell");
+        let ex = &v["session"]["exercise"];
+        assert!(ex["lead"].as_array().unwrap().is_empty() && ex["trail"].as_array().unwrap().is_empty() && ex["context"].is_null() && ex["verse"].is_null(), "the sentence stands alone: what is round it is among the choices");
+        assert!(v["session"]["probe"]["correct"].is_null() && v["session"]["exercise"]["reference"].is_null(), "nothing gives the answer away");
+        let mut distinct: Vec<&str> = options.iter().map(|o| o.as_str().unwrap()).collect();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 5);
         let d = v["session"]["exercise"]["difficulty"].as_f64().unwrap();
-        // Each sentence read with ease is followed by a harder one.
+        // Each sentence understood is followed by a harder one.
         assert!(d > hardest - 6.0, "{d} after {hardest}");
         hardest = hardest.max(d);
         assert_eq!(v["session"]["exercise"]["new_words"], 0, "nothing is flagged: the check is of the learner, not for them");
-        act(&s, 0.0, Action::Reveal);
-        v = act(&s, 0.0, Action::Rate { rating: 4 }).1;
+        v = act(&s, 0.0, Action::Spot { choice: right() }).1;
     }
     assert_eq!(phase(&v), "summary");
     assert_eq!(v["session"]["summary"]["placed"], true);
     let level = s.ability().unwrap();
-    assert!(level > 55.0 && level <= 72.0, "read everything with ease: {level}");
+    assert!(level > 55.0 && level <= 72.0, "understood everything: {level}");
     assert!(hardest > 50.0, "the sentences did get hard: {hardest}");
+    assert_eq!(v["session"]["summary"]["cefr"]["band"], v["session"]["summary"]["level_band"], "the band shown is the one the check found");
     // Nothing else is recorded: no attempts, no words, no skills.
     assert_eq!(s.scalar("SELECT count(*) FROM attempts WHERE user_id=?1", vals![]), 0);
+    assert_eq!(s.scalar("SELECT count(*) FROM probes WHERE user_id=?1", vals![]), 0);
     assert_eq!(s.lemmas_tracked(), 0);
     assert!(s.skill_states().is_empty());
     assert_eq!(Engine::new(&s, false).today(&State::default())["welcome"], false);
 
-    // Someone who can follow none of it starts at the very beginning; giving up counts as that.
+    // Someone who can tell none of them starts at the very beginning; so does a wrong choice.
     act(&s, 0.0, Action::Close);
     act(&s, 0.0, Action::Placement);
-    for i in 0..6 {
-        if i % 2 == 0 {
-            act(&s, 0.0, Action::GiveUp);
-        } else {
-            act(&s, 0.0, Action::Reveal);
-            act(&s, 0.0, Action::Rate { rating: 1 });
-        }
+    for i in 0..8 {
+        let wrong = (right() + 1) % 4;
+        act(&s, 0.0, Action::Spot { choice: if i % 2 == 0 { 4 } else { wrong } });
     }
     assert_eq!(s.ability(), Some(crate::engine::PLACEMENTS[0].2));
+
+    // Right and wrong by turns settles in between.
+    act(&s, 0.0, Action::Close);
+    act(&s, 0.0, Action::Placement);
+    for i in 0..8 {
+        act(&s, 0.0, Action::Spot { choice: if i % 2 == 0 { right() } else { 4 } });
+    }
+    let mid = s.ability().unwrap();
+    assert!(mid > crate::engine::PLACEMENTS[0].2 && mid < 45.0, "{mid}");
 
     // Left half-way, it decides nothing.
     act(&s, 0.0, Action::Close);
     s.set_ability(20.0).unwrap();
     act(&s, 0.0, Action::Placement);
-    act(&s, 0.0, Action::Reveal);
-    act(&s, 0.0, Action::Rate { rating: 4 });
+    act(&s, 0.0, Action::Spot { choice: right() });
     let (_, v) = act(&s, 0.0, Action::End);
     assert!(v["session"].is_null());
     assert_eq!(s.ability(), Some(20.0));
@@ -2103,7 +2320,7 @@ fn progress_shows_the_weeks_the_reading_done_and_what_comes_next() {
     let Some((s, r)) = placed(0.0) else { return };
     let p = Engine::new(&s, false).progress();
     assert_eq!(p["weeks"].as_array().unwrap().len(), 12);
-    assert_eq!(p["reading"], json!({"passages": 0, "chapters": 0, "chapters_total": p["reading"]["chapters_total"], "finished": [], "sentences": 0}));
+    assert_eq!(p["reading"], json!({"passages": 0, "chapters": 0, "chapters_total": p["reading"]["chapters_total"], "finished": [], "sentences": 0, "words": 0, "words_week": 0, "lookup_rate": null, "lookup_rate_before": null, "pace": null, "pace_before": null}));
     assert!(p["reading"]["chapters_total"].as_i64().unwrap() > 200);
     let ms = p["milestones"].as_array().unwrap();
     assert!(ms.iter().all(|m| m["done"] == false) && ms.len() > 20);

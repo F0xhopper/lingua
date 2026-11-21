@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { applyReading, READING_DEFAULT, READING_EVENT, READING_KEY, storedReading, type ReadingPrefs } from "@/lib/reading";
 
 const never = () => () => {};
@@ -69,4 +69,24 @@ function readingSnapshot(): ReadingPrefs {
 export function useReading(): { reading: ReadingPrefs; setReading: (p: ReadingPrefs) => void } {
   const reading = useSyncExternalStore(watchReading, readingSnapshot, () => READING_DEFAULT);
   return { reading, setReading: applyReading };
+}
+
+/** Run `fn` when Enter is pressed outside a text field. */
+export function useEnter(fn: (() => void) | null) {
+  const ref = useRef(fn);
+  useEffect(() => {
+    ref.current = fn;
+  });
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.key !== "Enter" || e.metaKey || e.ctrlKey || !ref.current) return;
+      // Anything that takes Enter itself keeps it: fields, buttons, links and the Latin words.
+      if (t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT" || t.tagName === "BUTTON" || t.tagName === "A" || t.getAttribute("role") === "button")) return;
+      e.preventDefault();
+      ref.current();
+    };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
 }

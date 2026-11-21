@@ -99,7 +99,7 @@ export interface SummaryView {
   start_level: number;
   level: number;
   level_label: string;
-  /** The band the level alone falls in ("A2"), whatever vocabulary and grammar have yet to show. */
+  /** The band the level alone falls in ("Gradus III"). */
   level_band: string;
   cefr: Cefr;
   learned: string[];
@@ -136,7 +136,7 @@ export interface SessionView {
 export interface PassageView {
   title: string;
   /** "again" is the last read-through, once the passage has been worked through. */
-  phase: "reading" | "questions" | "checking" | "results" | "mark" | "again";
+  phase: "reading" | "questions" | "checking" | "results" | "mark" | "again" | "done";
   /** `reference` is held back for a sentence that may still be translated. `asked` is true when a question was put about it. */
   sentences: { n: number; citation: string; words: WordView[]; reference: string | null; asked: boolean }[];
   /** `sentence` is 0 for the question on the whole passage. `options` are its choices; empty for one answered in words. */
@@ -148,6 +148,41 @@ export interface PassageView {
   /** Reading on: no questions, and the next passage follows this one. */
   free: boolean;
   lookups: number;
+  /** The passage in easier Latin, once asked for: being written, there, or failed. */
+  easier: { waiting?: boolean; sentences?: { words: WordView[] }[]; error?: string } | null;
+  /** What the passage came to: there once it is done. */
+  recap: Recap | null;
+}
+
+/** What a finished passage came to. */
+export interface Recap {
+  words: number;
+  lookups: number;
+  asked: number;
+  /** Questions answered correctly; a partly right answer is half. */
+  right: number;
+  level_before: number;
+  level_after: number;
+  /** Sentences translated afterwards, and their average score (0 to 1). */
+  translated: number;
+  average: number;
+  /** The chapter, and the book, this passage brought to an end. */
+  chapter: string | null;
+  book: string | null;
+  words_today: number;
+  words_total: number;
+  streak: number;
+  /** Look-ups per hundred words here, and over the five passages before. */
+  rate: number;
+  usual: number | null;
+  milestones: string[];
+  /** True when it was read in easier Latin first. */
+  eased: boolean;
+  /** Words a minute here, and over the five passages before, where they were timed. */
+  pace: number | null;
+  usual_pace: number | null;
+  cefr: Cefr;
+  next: StepView | null;
 }
 
 export interface TutorView {
@@ -163,9 +198,12 @@ export interface TutorView {
   seen: string[];
 }
 
-/** A CEFR-style estimate of reading level for the Vulgate New Testament. */
+/** The reading level shown: one of five bands, Gradus I to V, for reading the Vulgate New Testament. */
 export interface Cefr {
-  band: "Pre-A1" | "A1" | "A2" | "B1" | "B2";
+  /** The band's place on the scale, from 0, its numeral ("III") and its full name ("Gradus III"). */
+  index: number;
+  step: string;
+  band: string;
   name: string;
   /** True until there is enough work to trust it. */
   provisional: boolean;
@@ -176,6 +214,10 @@ export interface Cefr {
   needs: string[];
   /** True when vocabulary or grammar is holding the band below what the level alone would give. */
   held: boolean;
+  /** What a reader in this band can do. */
+  can: string;
+  /** Everything the next band asks for, met or not. Empty at the top band. */
+  checks: { kind: "level" | "vocabulary" | "grammar" | "reading"; met: boolean; detail: string }[];
 }
 
 export interface TodayView {
@@ -185,6 +227,13 @@ export interface TodayView {
   plan: StepView[];
   all_done: boolean;
   streak: number;
+  /** Days off in hand: a missed day uses one and the run goes on. */
+  spare: number;
+  words_today: number;
+  words_week: number;
+  words_total: number;
+  /** Look-ups per hundred words over the last five passages; null before there are any. */
+  lookup_rate: number | null;
   today: number;
   today_count: number;
   activity: [number, number][];
@@ -263,7 +312,7 @@ export interface BooksView {
 }
 
 export interface Milestone {
-  kind: "passages" | "chapters" | "books" | "sentences" | "words" | "streak" | "level";
+  kind: "read" | "passages" | "chapters" | "books" | "sentences" | "words" | "streak" | "level";
   title: string;
   goal: number;
   have: number;
@@ -282,12 +331,30 @@ export interface GrammarView {
 export interface ProgressView {
   streak: number;
   best_streak: number;
+  spare: number;
   /** The last twelve weeks, oldest first. */
   weeks: { sentences: number; passages: number }[];
   /** One entry for each day the app was opened: words shown and level on that day. */
   history: { day: number; words: number; level: number }[];
   today: number;
-  reading: { passages: number; chapters: number; chapters_total: number; finished: string[]; sentences: number };
+  reading: {
+    passages: number;
+    chapters: number;
+    chapters_total: number;
+    finished: string[];
+    sentences: number;
+    /** Running words of Latin read, in all and in the last seven days. */
+    words: number;
+    words_week: number;
+    /** Look-ups per hundred words: the last five passages, and the five before them. */
+    lookup_rate: number | null;
+    lookup_rate_before: number | null;
+    /** Words a minute, over the same two stretches. */
+    pace: number | null;
+    pace_before: number | null;
+  };
+  /** What moves the level, and by how much. */
+  influence: { what: string; share: string; why: string }[];
   milestones: Milestone[];
   level: number;
   level_label: string;
@@ -349,7 +416,7 @@ export type Action =
   | { type: "rate"; rating: number }
   | { type: "ask"; question: string }
   | { type: "p_gloss"; pos: number }
-  | { type: "p_proceed" | "p_done" }
+  | { type: "p_proceed" | "p_done" | "p_easier" }
   | { type: "p_finish"; unsure: number[] }
   | { type: "p_answers"; answers: string[] }
   | { type: "p_mark"; sentences: number[] };

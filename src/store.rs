@@ -367,6 +367,40 @@ impl Store {
         self.set_pref("ability", &format!("{:.3}", a.clamp(0.0, 100.0)))
     }
 
+    /// The English of other verses near a sentence in its book: what the
+    /// placement check sets beside the right one. They share its people and its words, so
+    /// telling them apart takes reading the Latin.
+    pub fn nearby_english(&self, ex: &Exercise, n: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Ok(mut st) = self.corpus.prepare(
+            "SELECT reference FROM sentences WHERE book_id=?1 AND id BETWEEN ?2 - 14 AND ?2 + 14 AND id != ?2 AND reference != '' AND reference != ?3
+             ORDER BY abs(id - ?2)",
+        ) {
+            if let Ok(rows) = st.query_map(params![ex.book_id, ex.id, ex.reference], |r| r.get::<_, String>(0)) {
+                for r in rows.flatten() {
+                    if !out.contains(&r) {
+                        out.push(r);
+                    }
+                }
+            }
+        }
+        // Of those, the ones nearest the right one in length: a short sentence among long
+        // verses could be picked out without reading a word.
+        let want = ex.reference.len() as i64;
+        out.sort_by_key(|r| (r.len() as i64 - want).abs());
+        out.truncate(n);
+        out
+    }
+
+    /// Put the learner at a level by placement (a starting point chosen, the placement check,
+    /// or starting again), as distinct from the level moving through work done. The band
+    /// shown starts afresh from the new level.
+    pub fn place(&self, a: f64) -> Result<()> {
+        self.set_ability(a)?;
+        self.ux("DELETE FROM prefs WHERE user_id=?1 AND key='band'", vals![])?;
+        Ok(())
+    }
+
     fn list_pref(&self, key: &str) -> Vec<String> {
         self.pref(key).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
     }
@@ -531,6 +565,17 @@ impl Store {
         if let Some(m) = self.glosses.borrow_mut().as_mut() {
             m.insert(lemma.to_string(), gloss.to_string());
         }
+        Ok(())
+    }
+
+    /// The questions written for a passage, if any reader has had them before.
+    pub fn cached_questions(&self, key: &str) -> Option<String> {
+        self.db.query("SELECT questions FROM question_cache WHERE key=?1", &vals![key]).ok()?.first().and_then(|r| r.opt_s(0))
+    }
+
+    /// Questions written by the model are shared by every learner who reads the passage.
+    pub fn cache_questions(&self, key: &str, questions: &str) -> Result<()> {
+        self.db.exec("INSERT INTO question_cache(key, questions) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET questions=excluded.questions", &vals![key, questions])?;
         Ok(())
     }
 

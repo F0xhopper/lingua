@@ -53,7 +53,7 @@ pub struct Grade {
     pub from_memory_suspected: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComposedWord {
     pub form: String,
     pub lemma: String,
@@ -77,6 +77,13 @@ impl Composed {
             .map(|w| Word { form: w.form.clone(), lemma: w.lemma.clone(), parse: w.parse.clone(), gloss: w.gloss.clone(), ..Default::default() })
             .collect()
     }
+}
+
+/// One sentence of a passage put into easier Latin, with its words explained.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Easier {
+    pub latin: String,
+    pub words: Vec<ComposedWord>,
 }
 
 /// A comprehension question about a reading passage.
@@ -206,6 +213,22 @@ Write every question in English. Do not quote Latin words in a question and do n
 First, exactly one question on the passage as a whole, with sentence 0. It tests whether the learner followed the thread from sentence to sentence: who is speaking to whom, what is asked for or refused, what happens and in what order, what reason is given. It must need more than one sentence to answer, and it asks one thing only: it is a quick check, not a summary. Give it four options, of which exactly one is right: put the right one, word for word, in answer as well. Each option is a few words, eight at most, and states that one thing; no option may retell the passage, because the learner may be asked to translate a sentence of it afterwards. The three wrong options must each be plausible to someone who skimmed, misread one key word or form, or relied on memory of the story; none may be absurd, all four are alike in length and style, and the right one must not stand out by its wording or share a phrase the others lack.
 
 Then the detail questions asked for, if any. Each targets one numbered sentence and must be answerable only by reading that sentence's Latin: a concrete detail as the Latin words it (who does what to whom, when, where, why, with what, what someone is told to do), turning on the grammar or a less common word, not on the gist. Prefer the harder sentences, and pass over one too thin to ask about, such as words that only introduce a speech. Do not ask about a sentence the whole-passage question turns on, and word a detail question so that it tells the learner nothing about the answer to that one. Each has a short, definite answer, given in answer; its options are an empty list. The learner answers these in their own words, and a sentence whose question they get wrong is given back to them to translate in full.";
+
+const EASIER_SYSTEM: &str = "You rewrite a short passage of ecclesiastical Latin in easier Latin, for an adult learning to read it. The learner will read your version first and then the original, so yours is a step up to the original, not a replacement for it: the same things are said, in the same order, sentence for sentence.
+
+Write one easier sentence for each numbered sentence, in order, and the same number of them. Keep the meaning exactly and add nothing. Make it easier in these ways, and only as far as the sentence needs:
+- Put the words in a plain order: subject, then what belongs to it, then the verb and its objects. Bring together words that belong together and stand apart in the original.
+- Break a long sentence into two or three short main clauses within the same item, joined by et, sed, nam, deinde or tum.
+- Turn a participle phrase or an ablative absolute into a clause with a finite verb (postquam, cum, dum, quia, qui).
+- Turn an accusative and infinitive into quod or quia with a finite verb.
+- Supply a subject or an object the original leaves to be understood, and name who a pronoun stands for where that is unclear.
+- Keep the original's own words wherever they are common. Replace a rare word with a common one of the same meaning only when there is one.
+- Keep names, and anything said in direct speech as direct speech.
+A sentence that is already short and plain is returned as it is.
+
+The Latin must be correct: check every agreement, case and verb form. Use the spelling of the original (no j, consonantal u written v), with ordinary capitals and punctuation, and no long marks.
+
+For each word of your sentence, in order, give its form as written (without punctuation), its dictionary form (lemma), a short parse such as 'noun: acc. sg. masc.' or 'verb: 3rd sg. perfect indicative active', and a short English gloss for the sense it has here.";
 
 const CHECK_SYSTEM: &str = "You are checking a learner's answers to reading-comprehension questions about a short Latin passage they have just read. For each question you have the sentence it targets, the model answer and the learner's answer in English. Decide whether the learner understood the Latin of that sentence as far as the question tests it.
 
@@ -577,7 +600,8 @@ impl Ai {
 
     pub fn ask(&self, ex: &Exercise, answer: &str, question: &str) -> Result<String> {
         let user = format!("{}<learner_translation>{answer}</learner_translation>\n<question>{question}</question>", describe_exercise(ex));
-        self.call(ASK_SYSTEM, &user, None, "low", 4000).map(|s| s.trim().to_string())
+        // The same kind of question the tutor answers, so the same model answers it.
+        self.send(&self.tutor_model, ASK_SYSTEM, json!([{"role": "user", "content": user}]), None, "low", 4000).map(|s| s.trim().to_string())
     }
 
     fn describe_passage(sents: &[Exercise]) -> String {
@@ -619,6 +643,31 @@ impl Ai {
         Ok(qs)
     }
 
+    /// The passage in easier Latin, one sentence for each of the original's.
+    pub fn easier(&self, sents: &[Exercise]) -> Result<Vec<Easier>> {
+        let schema = json!({
+            "type": "object", "additionalProperties": false, "required": ["sentences"],
+            "properties": {"sentences": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["latin", "words"],
+                "properties": {
+                    "latin": {"type": "string"},
+                    "words": {"type": "array", "items": {
+                        "type": "object", "additionalProperties": false, "required": ["form", "lemma", "parse", "gloss"],
+                        "properties": {"form": {"type": "string"}, "lemma": {"type": "string"}, "parse": {"type": "string"}, "gloss": {"type": "string"}}
+                    }}
+                }
+            }}}
+        });
+        let user = format!("{}<request>Rewrite these {} sentences in easier Latin, one for each.</request>", Self::describe_passage(sents), sents.len());
+        let text = self.call(EASIER_SYSTEM, &user, Some(schema), "medium", 16000)?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the easier version: {e}"))?;
+        let list: Vec<Easier> = serde_json::from_value(v["sentences"].clone()).map_err(|e| anyhow!("Could not read the easier version: {e}"))?;
+        if list.len() != sents.len() || list.iter().any(|e| e.latin.trim().is_empty()) {
+            bail!("The easier version did not match the passage.");
+        }
+        Ok(list)
+    }
+
     /// Judge the learner's answers to passage questions, in order.
     pub fn check_answers(&self, sents: &[Exercise], qs: &[PQuestion], answers: &[String]) -> Result<Vec<PResult>> {
         let schema = json!({
@@ -641,7 +690,9 @@ impl Ai {
             ));
         }
         user.push_str("</questions>");
-        let text = self.call(CHECK_SYSTEM, &user, Some(schema), "medium", 8000)?;
+        // A short answer set beside a model answer is a small judgement: the faster model
+        // makes it, so the learner is not kept waiting between reading and going on.
+        let text = self.send(&self.tutor_model, CHECK_SYSTEM, json!([{"role": "user", "content": user}]), Some(schema), "low", 4000)?;
         let v: Value = serde_json::from_str(&text).map_err(|e| anyhow!("Could not read the verdicts: {e}"))?;
         let res: Vec<PResult> = serde_json::from_value(v["results"].clone()).map_err(|e| anyhow!("Could not read the verdicts: {e}"))?;
         if res.len() != qs.len() {

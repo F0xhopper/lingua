@@ -4,7 +4,9 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, BookOpen, Check, Dumbbell, PenLine, Repeat2 } from "lucide-react";
 import { Heatmap } from "@/components/heatmap";
-import { Card, ErrorNote, Ring, Skeleton } from "@/components/ui";
+import Link from "next/link";
+import { Card, ErrorNote, Meter, Ring, Skeleton } from "@/components/ui";
+import { toNext } from "@/lib/format";
 import { api, ApiError } from "@/lib/api";
 import { useHydrated } from "@/lib/hooks";
 import { greeting } from "@/lib/roman";
@@ -71,7 +73,7 @@ export default function TodayPage() {
         <Card left="Have you read Latin before?" right="Asked once" className="mb-4">
           <div className="card-body">
             <p className="max-w-[60ch] text-[13.5px] text-muted">
-              Lingua starts everyone with the shortest, commonest sentences and gets harder as you do. If you already have some Latin, say where to begin, or let six quick sentences decide.
+              Lingua starts everyone with the shortest, commonest sentences and gets harder as you do. If you already have some Latin, say where to begin, or let eight quick sentences decide.
             </p>
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
               {data.placements.map((p, i) => (
@@ -159,10 +161,18 @@ export default function TodayPage() {
         </ol>
       </Card>
 
-      <div className="mt-4 grid grid-cols-3 gap-4">
+      <div className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
         {[
-          { label: "Streak", value: data.streak, note: data.streak === 1 ? "day" : "days" },
-          { label: "Level", value: data.cefr.band, note: data.cefr.provisional ? `${data.cefr.name}, provisional` : data.cefr.name },
+          {
+            label: "Words read",
+            value: data.words_today.toLocaleString(),
+            note: data.words_total === 0 ? "of Latin, today" : `today · ${data.words_total.toLocaleString()} in all`,
+          },
+          {
+            label: "Streak",
+            value: data.streak,
+            note: `${data.streak === 1 ? "day" : "days"}${data.spare > 0 ? ` · ${data.spare === 1 ? "a day" : `${data.spare} days`} off in hand` : ""}`,
+          },
         ].map((s) => (
           <div key={s.label} className="card px-5 py-4">
             <div className="label">{s.label}</div>
@@ -170,6 +180,17 @@ export default function TodayPage() {
             <div className="mt-1 truncate text-[12.5px] text-muted">{s.note}</div>
           </div>
         ))}
+        {/* The level: one band and how far through it. What is behind it is on Progress. */}
+        <Link href="/progress" className="card px-5 py-4 transition-colors hover:border-line-strong" aria-label={`Level: ${data.cefr.band}, ${data.cefr.name}, ${toNext(data.cefr)}`}>
+          <div className="label">Level</div>
+          <div className="mt-1 flex items-baseline gap-1.5">
+            <span className="text-[28px] font-bold leading-none">{data.cefr.step}</span>
+            <span className="truncate text-[12.5px] text-muted">{data.cefr.name}</span>
+          </div>
+          <div className="mt-2">
+            <Meter value={data.cefr.next ? data.cefr.progress : 1} />
+          </div>
+        </Link>
         {/* What is due can be reviewed straight from its number. */}
         <button
           className="card px-5 py-4 text-left transition-colors enabled:hover:border-line-strong"

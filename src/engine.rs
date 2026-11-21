@@ -3,7 +3,7 @@
 //! picked up on another. Work for the model is handed back as a `Job`, run without holding
 //! any lock, and folded in afterwards with `complete`.
 
-use crate::ai::{Ai, Composed, FocusPlan, Grade, PQuestion, PResult};
+use crate::ai::{Ai, Composed, Easier, FocusPlan, Grade, PQuestion, PResult};
 use crate::learner::{self, Applied, Outcome, Recommendation, Status, CONTRASTS};
 use crate::paths::{self, DAY};
 use crate::select;
@@ -44,6 +44,42 @@ pub enum PPhase {
     /// The passage once more at the end, now that it has been worked through, with the
     /// English there to be shown.
     Again,
+    /// Finished: what the reading came to, before going on.
+    Done,
+}
+
+/// What a finished passage came to, shown when it is done.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Recap {
+    pub words: usize,
+    pub lookups: usize,
+    pub asked: usize,
+    pub right: f64,
+    /// The level before and after, when the reading moved it.
+    pub before: f64,
+    pub after: f64,
+    /// Sentences translated afterwards, and their average score (0 to 1).
+    pub translated: usize,
+    pub average: f64,
+    /// The chapter this passage brought to an end ("John 1"), and the book, if it did.
+    pub chapter: Option<String>,
+    pub book: Option<String>,
+    pub words_today: i64,
+    pub words_total: i64,
+    pub streak: i64,
+    /// Look-ups per hundred words in this passage, and over the five before it.
+    pub rate: f64,
+    pub usual: Option<f64>,
+    /// Milestones this passage reached.
+    pub milestones: Vec<String>,
+    /// True when it was read in easier Latin first.
+    #[serde(default)]
+    pub eased: bool,
+    /// Words a minute in this passage, and over the five before it, where they were timed.
+    #[serde(default)]
+    pub pace: Option<f64>,
+    #[serde(default)]
+    pub usual_pace: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,6 +193,21 @@ pub struct Passage {
     /// Reading on: no questions and nothing to translate, one passage after another.
     #[serde(default)]
     pub free: bool,
+    /// What the questions are kept under, for every learner who reads the same passage.
+    #[serde(default)]
+    pub qkey: Option<String>,
+    #[serde(default)]
+    pub recap: Option<Recap>,
+    /// The passage in easier Latin, to be read first when the original is too much: None
+    /// until it is asked for, and an empty list while it is being written.
+    #[serde(default)]
+    pub easier: Option<Result<Vec<Easier>, String>>,
+    /// When the passage was opened, and how long it was before the learner said they had
+    /// read it: the reading itself, before any questions.
+    #[serde(default)]
+    pub opened: i64,
+    #[serde(default)]
+    pub secs: Option<i64>,
 }
 
 impl Passage {
@@ -293,6 +344,8 @@ pub enum Action {
     PGloss { pos: usize },
     PParse { pos: usize },
     PProceed,
+    /// Ask for the passage in easier Latin, to read before the original.
+    PEasier,
     PAnswers { answers: Vec<String> },
     PMark { sentences: Vec<usize> },
     /// Leave the results. `unsure` are sentences no question was asked about that the
@@ -311,6 +364,7 @@ pub enum Job {
     GradeLatin { seq: u64, ex: Box<Exercise>, answer: String },
     Ask { seq: u64, ex: Box<Exercise>, answer: String, question: String },
     Questions { seq: u64, sents: Vec<Exercise>, n: usize },
+    Easier { seq: u64, sents: Vec<Exercise> },
     Check { seq: u64, sents: Vec<Exercise>, qs: Vec<PQuestion>, answers: Vec<String> },
     Compose { seq: u64, topic: String, ability: f64, focus: Vec<String>, avoid: Vec<String>, vocab: Vec<String> },
     Focus { wish: String },
@@ -320,7 +374,7 @@ pub enum Job {
 impl Job {
     /// Jobs the learner does not wait for: the reply is folded in when it arrives.
     pub fn background(&self) -> bool {
-        matches!(self, Job::Questions { .. } | Job::Gloss { .. })
+        matches!(self, Job::Questions { .. } | Job::Gloss { .. } | Job::Easier { .. })
     }
 
     /// For tests: what a job comes to with no model. An answer is given the score written in
@@ -353,6 +407,7 @@ impl Job {
             Job::Ask { seq, .. } => Done::Answer { seq, res: Ok("A canned answer.".into()) },
             // "offline" is what a passage is given when no questions are to be asked of it.
             Job::Questions { seq, .. } => Done::Questions { seq, res: Err("offline".into()) },
+            Job::Easier { seq, .. } => Done::Easier { seq, res: Err(off()) },
             Job::Check { seq, .. } => Done::Checked { seq, res: Err(off()) },
             Job::Compose { seq, topic, .. } => Done::Composed { seq, topic, res: Err(off()) },
             Job::Focus { .. } => Done::Focus { res: Err(off()) },
@@ -368,6 +423,7 @@ impl Job {
             Job::GradeLatin { seq, ex, answer } => Done::Graded { seq, res: ai.grade_latin(&ex, &answer).map_err(s) },
             Job::Ask { seq, ex, answer, question } => Done::Answer { seq, res: ai.ask(&ex, &answer, &question).map_err(s) },
             Job::Questions { seq, sents, n } => Done::Questions { seq, res: ai.passage_questions(&sents, n).map_err(s) },
+            Job::Easier { seq, sents } => Done::Easier { seq, res: ai.easier(&sents).map_err(s) },
             Job::Check { seq, sents, qs, answers } => Done::Checked { seq, res: ai.check_answers(&sents, &qs, &answers).map_err(s) },
             Job::Compose { seq, topic, ability, focus, avoid, vocab } => {
                 let res = ai.compose(&topic, ability, &focus, &avoid, &vocab, 5).map_err(s);
@@ -387,6 +443,7 @@ pub enum Done {
     Graded { seq: u64, res: Result<Grade, String> },
     Answer { seq: u64, res: Result<String, String> },
     Questions { seq: u64, res: Result<Vec<PQuestion>, String> },
+    Easier { seq: u64, res: Result<Vec<Easier>, String> },
     Checked { seq: u64, res: Result<Vec<PResult>, String> },
     Composed { seq: u64, topic: String, res: Result<Vec<Composed>, String> },
     Focus { res: Result<FocusPlan, String> },
@@ -799,6 +856,19 @@ impl<'a> Engine<'a> {
                         chosen: None,
                     }
                 });
+                // The placement check asks what the sentence says, with the English of the
+                // verses round it to choose from. Nobody is asked to judge their own reading.
+                let spot = if s.mode == "placement" {
+                    use rand::seq::SliceRandom;
+                    let mut options = self.store.nearby_english(&ex, 3);
+                    options.push(ex.reference.clone());
+                    options.shuffle(&mut rand::thread_rng());
+                    let correct = options.iter().position(|o| *o == ex.reference).unwrap_or(0);
+                    options.push(CANNOT_TELL.into());
+                    Some(Probe { word: 0, question: "Which of these says what the Latin says?".into(), options, correct, skill: String::new(), chosen: None })
+                } else {
+                    spot
+                };
                 let intro = (s.intros < INTROS_PER_SESSION).then(|| self.new_construction(&s.mode, &ex)).flatten();
                 s.ex = Some(ex);
                 reset_for_exercise(s, false);
@@ -1009,8 +1079,10 @@ impl<'a> Engine<'a> {
         if s.done >= s.target {
             // Where the sentences stopped being comfortable, with a little in hand; someone
             // who could not follow the easiest ones starts at the very beginning.
-            let level = if moved < 12.0 { PLACEMENTS[0].2 } else { (moved + 4.0).min(72.0) };
-            let _ = self.store.set_ability(level);
+            // Choosing the right English is easier than translating, which is what the
+            // level is a measure of, so the level is set a little under where the check ended.
+            let level = if moved < 12.0 { PLACEMENTS[0].2 } else { (moved - PLACEMENT_MARGIN).clamp(PLACEMENTS[0].2, 72.0) };
+            let _ = self.store.place(level);
             let _ = self.store.set_pref("welcomed", "1");
             s.start_ability = level;
         }
@@ -1161,8 +1233,13 @@ impl<'a> Engine<'a> {
         // choosing, and one on a detail (two in a long passage), answered in words. While
         // the questions keep being answered correctly the detail is dropped.
         let share = learner::question_share(self.store);
-        let details = if share <= 0.4 { 0 } else if sents.len() >= 8 { 2 } else { 1 };
-        let job = ask.then(|| Job::Questions { seq, sents: sents.clone(), n: details });
+        let details = if share <= 0.4 { 0 } else if share > 0.6 && sents.len() >= 8 { 2 } else { 1 };
+        // Questions on a passage are the same for everyone who reads it, so they are written
+        // once and kept: the next reader does not wait for them.
+        let qkey = passage_key(&sents, details);
+        let kept: Option<Vec<PQuestion>> = if ask { self.store.cached_questions(&qkey).and_then(|j| serde_json::from_str(&j).ok()) } else { None };
+        let kept = kept.map(|qs| crate::ai::arrange_questions(qs, sents.len(), details)).filter(|qs| !qs.is_empty());
+        let job = (ask && kept.is_none()).then(|| Job::Questions { seq, sents: sents.clone(), n: details });
         st.session = None;
         st.passage = Some(Passage {
             book_id,
@@ -1171,7 +1248,11 @@ impl<'a> Engine<'a> {
             phase: PPhase::Reading,
             glossed: BTreeSet::new(),
             parsed: BTreeSet::new(),
-            questions: if ask { None } else { Some(Err("offline".into())) },
+            questions: match kept {
+                Some(qs) => Some(Ok(qs)),
+                None if ask => None,
+                None => Some(Err("offline".into())),
+            },
             waiting: false,
             answers: Vec::new(),
             results: Vec::new(),
@@ -1179,6 +1260,11 @@ impl<'a> Engine<'a> {
             reread,
             since: paths::now(),
             free,
+            qkey: ask.then_some(qkey),
+            recap: None,
+            easier: None,
+            opened: paths::now(),
+            secs: None,
         });
         Ok(job)
     }
@@ -1197,6 +1283,9 @@ impl<'a> Engine<'a> {
         let Some(p) = st.passage.as_mut() else { return };
         if p.phase != PPhase::Reading {
             return;
+        }
+        if p.secs.is_none() && p.opened > 0 {
+            p.secs = Some(paths::now() - p.opened);
         }
         if p.reread || p.free {
             return self.finish_passage(st, Vec::new());
@@ -1254,6 +1343,32 @@ impl<'a> Engine<'a> {
             }
         };
         let n = p.sents.len();
+        // What was there before, to tell what this passage adds.
+        let reached: Vec<String> = if p.free { Vec::new() } else { self.milestones().iter().filter(|m| m.done).map(|m| m.title.clone()).collect() };
+        let chapters_before = self.store.bookmark(p.book_id).map(|m| self.store.chapters_read(p.book_id, m)).unwrap_or(0);
+        let finished_before = self.store.book_finished(p.book_id);
+        let usual = learner::lookup_rate(&learner::readings(self.store, 0), 0, 5);
+        let usual_pace = learner::pace(&learner::readings(self.store, 0), 0, 5);
+        let mut distinct = looked_up.clone();
+        distinct.sort();
+        distinct.dedup();
+        let right: f64 = p.results.iter().map(|r| match r.result.as_str() {
+            "correct" => 1.0,
+            "partial" => 0.5,
+            _ => 0.0,
+        }).sum();
+        let reading = learner::Reading {
+            eased: matches!(&p.easier, Some(Ok(l)) if !l.is_empty()),
+            secs: p.secs.and_then(|t| learner::reading_time(t, p.sents.iter().map(|e| e.words.len()).sum())),
+            sentences: n,
+            followed: n - stumbles.len().min(n),
+            words: p.sents.iter().map(|e| e.words.len()).sum(),
+            lookups: distinct.len(),
+            asked: p.results.len(),
+            right,
+            again: p.reread,
+        };
+        let difficulty = if n == 0 { 0.0 } else { p.sents.iter().map(|e| e.difficulty).sum::<f64>() / n as f64 };
         let saved = self.store.transaction(|| {
             if p.results.is_empty() {
                 // Self-marked or read again: weak evidence, words only.
@@ -1263,20 +1378,42 @@ impl<'a> Engine<'a> {
                     }
                 }
             } else {
+                // The verdict on each sentence a question was put about, and on the passage.
+                let mut verdict: HashMap<usize, &str> = HashMap::new();
+                let mut whole: Option<bool> = None;
                 for (q, r) in p.questions().iter().zip(&p.results) {
-                    let Some(ex) = q.at().and_then(|i| p.sents.get(i)) else { continue };
-                    if r.result == "correct" {
-                        credit_words(ex, 0.5);
-                        for k in &ex.skills {
-                            let _ = learner::record_skill(self.store, k, 1.0, 0.3);
+                    match q.at() {
+                        Some(i) => {
+                            verdict.insert(i, r.result.as_str());
                         }
-                    } else if r.result == "wrong" {
-                        // A question answered wrongly is evidence too, shared among the
-                        // sentence's skills like any miss with no named cause, at lower weight.
-                        let vocab = ex.words.iter().any(|w| looked_up.contains(&w.lemma));
-                        for (k, credit, weight) in learner::attribute(self.store, &ex.skills, 0.0, vocab) {
-                            let _ = learner::record_skill(self.store, &k, credit, weight * 0.6);
+                        None => whole = Some(r.result == "correct"),
+                    }
+                }
+                // With no question on the whole, the details stand for it.
+                let followed = whole.unwrap_or_else(|| verdict.values().all(|v| *v == "correct"));
+                for (i, ex) in p.sents.iter().enumerate() {
+                    match verdict.get(&i).copied() {
+                        Some("wrong") => {
+                            // A question answered wrongly is evidence too, shared among the
+                            // sentence's skills like any miss with no named cause, at lower weight.
+                            let vocab = ex.words.iter().any(|w| looked_up.contains(&w.lemma));
+                            for (k, credit, weight) in learner::attribute(self.store, &ex.skills, 0.0, vocab) {
+                                let _ = learner::record_skill(self.store, &k, credit, weight * 0.6);
+                            }
                         }
+                        _ if stumbles.contains(&i) => {}
+                        Some("correct") => {
+                            credit_words(ex, 0.5);
+                            for k in &ex.skills {
+                                let _ = learner::record_skill(self.store, k, 1.0, 0.3);
+                            }
+                        }
+                        Some(_) => credit_words(ex, 0.25),
+                        // Reading is the main thing, so it counts: a sentence nobody asked
+                        // about, in a passage that was followed, is taken as read. It is
+                        // weaker evidence than an answer, and moves no review along.
+                        None if followed => credit_words(ex, 0.34),
+                        None => {}
                     }
                 }
             }
@@ -1288,14 +1425,18 @@ impl<'a> Engine<'a> {
                 self.store.add_reread(p.book_id, first, last)?;
                 self.store.set_pref("read_day", &self.store.day_start().to_string())?;
             }
-            let right = p.results.iter().filter(|r| r.result == "correct").count();
-            learner::record_reading(self.store, first, n, n - stumbles.len().min(n), p.reread, p.results.len(), right)
+            let moved = if p.free { None } else { Some(learner::apply_reading(self.store, difficulty, &reading)?) };
+            learner::record_reading(self.store, first, difficulty, &reading)?;
+            Ok(moved)
         });
-        if let Err(e) = saved {
-            eprintln!("error: saving a finished passage: {e:#}");
-            st.notice = Some("That could not be saved, so your place has not moved. Please try again.".into());
-            return;
-        }
+        let moved = match saved {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("error: saving a finished passage: {e:#}");
+                st.notice = Some("That could not be saved, so your place has not moved. Please try again.".into());
+                return;
+            }
+        };
         st.passage = None;
         if p.free {
             // Reading on: straight to the next passage. At the end of the book the notice says so.
@@ -1328,18 +1469,41 @@ impl<'a> Engine<'a> {
                 to_translate.sort();
             }
         }
-        // A passage read for the first time ends with reading it through once more.
-        let again = (!p.reread).then(|| {
-            let mut again = p.clone();
-            again.phase = PPhase::Again;
-            again.waiting = false;
-            Box::new(again)
-        });
+        let rows = learner::readings(self.store, 0);
+        let day = self.store.day_start();
+        let chapters_after = if p.reread { chapters_before } else { self.store.chapters_read(p.book_id, p.sents.last().map(|e| e.id).unwrap_or(0)) };
+        let name = self.book_name(p.book_id);
+        let (before, after) = moved.unwrap_or((self.ability(), self.ability()));
+        let recap = Recap {
+            words: reading.words,
+            lookups: reading.lookups,
+            asked: reading.asked,
+            right: reading.right,
+            before,
+            after,
+            translated: 0,
+            average: 0.0,
+            chapter: (chapters_after > chapters_before).then(|| format!("{name} {chapters_after}")),
+            book: (!finished_before && self.store.book_finished(p.book_id)).then(|| name.clone()),
+            words_today: rows.iter().filter(|r| r.ts >= day).map(|r| r.words).sum(),
+            words_total: rows.iter().map(|r| r.words).sum(),
+            streak: self.activity().1,
+            rate: if reading.words == 0 { 0.0 } else { 100.0 * reading.lookups as f64 / reading.words as f64 },
+            usual,
+            eased: reading.eased,
+            pace: reading.secs.filter(|_| !reading.eased && !p.reread).map(|t| 60.0 * reading.words as f64 / t as f64),
+            usual_pace,
+            milestones: self.milestones().into_iter().filter(|m| m.done && !reached.contains(&m.title)).map(|m| m.title).collect(),
+        };
+        // A passage read for the first time ends with reading it through once more; one read
+        // again is simply done.
+        let mut again = p.clone();
+        again.phase = if p.reread { PPhase::Done } else { PPhase::Again };
+        again.waiting = false;
+        again.recap = Some(recap);
+        let again = Some(Box::new(again));
         if to_translate.is_empty() {
-            match again {
-                Some(a) => st.passage = Some(*a),
-                None => st.notice = Some(format!("Passage read again: {n} sentences.")),
-            }
+            st.passage = again.map(|a| *a);
         } else {
             let q: VecDeque<(Source, i64)> = to_translate.iter().map(|i| (Source::Vulgate, p.sents[*i].id)).collect();
             let k = q.len();
@@ -1443,6 +1607,11 @@ impl<'a> Engine<'a> {
                 }
                 let Some(p) = s.probe.take() else { return Ok(None) };
                 let right = choice == p.correct;
+                if s.mode == "placement" {
+                    // Right: a harder one next. Wrong, or no telling: an easier one.
+                    self.placement_step(st, if right { 4 } else { 1 }, if right { 1.0 } else { 0.0 });
+                    return Ok(None);
+                }
                 s.probes_asked += 1;
                 s.probes_right += right as usize;
                 let _ = learner::record_probe(self.store, &p.skill, right);
@@ -1645,6 +1814,26 @@ impl<'a> Engine<'a> {
             Action::PGloss { pos } => return Ok(self.passage_lookup(st, pos, false)),
             Action::PParse { pos } => return Ok(self.passage_lookup(st, pos, true)),
             Action::PProceed => self.passage_proceed(st),
+            Action::PEasier => {
+                let Some(p) = st.passage.as_mut() else { return Ok(None) };
+                if p.phase != PPhase::Reading || matches!(p.easier, Some(Ok(_))) {
+                    return Ok(None);
+                }
+                if !self.ai_on {
+                    need_ai(st, "An easier version");
+                    return Ok(None);
+                }
+                // Written once for a passage and kept for whoever reads it next.
+                let key = format!("easy:{}", passage_key(&p.sents, 0));
+                let kept: Option<Vec<Easier>> = self.store.cached_questions(&key).and_then(|j| serde_json::from_str(&j).ok());
+                if let Some(list) = kept.filter(|l| l.len() == p.sents.len()) {
+                    p.easier = Some(Ok(list));
+                    return Ok(None);
+                }
+                p.easier = Some(Ok(Vec::new()));
+                p.since = paths::now();
+                return Ok(Some(Job::Easier { seq: p.seq, sents: p.sents.clone() }));
+            }
             Action::PAnswers { answers } => {
                 let Some(p) = st.passage.as_mut() else { return Ok(None) };
                 if p.phase != PPhase::Questions || !self.ai_on {
@@ -1690,12 +1879,20 @@ impl<'a> Engine<'a> {
                 self.finish_passage(st, v);
             }
             Action::PDone => {
-                if st.passage.as_ref().map(|p| p.phase) == Some(PPhase::Again) {
-                    st.passage = None;
-                    // With sentences just translated, their summary is next; otherwise say it is done.
-                    if st.session.is_none() {
-                        st.notice = Some("Passage read. Your place is kept.".into());
+                // The passage is done: what it came to is shown, with the sentences translated
+                // after it folded in, so there is one ending and not two.
+                let session = st.session.take();
+                match st.passage.as_mut().filter(|p| p.phase == PPhase::Again) {
+                    Some(p) => {
+                        p.phase = PPhase::Done;
+                        if let (Some(s), Some(r)) = (session.as_ref(), p.recap.as_mut()) {
+                            r.translated = s.scores.len();
+                            r.average = if s.scores.is_empty() { 0.0 } else { s.scores.iter().sum::<f64>() / s.scores.len() as f64 };
+                            // Translating moves the level too: show where it ended up.
+                            r.after = self.ability();
+                        }
                     }
+                    None => st.session = session,
                 }
             }
         }
@@ -1731,6 +1928,9 @@ impl<'a> Engine<'a> {
         }
         if let Some(p) = st.passage.as_mut() {
             if now - p.since > WAIT_LIMIT {
+                if matches!(&p.easier, Some(Ok(l)) if l.is_empty()) {
+                    p.easier = Some(Err("The easier version did not arrive.".into()));
+                }
                 if p.questions.is_none() {
                     p.questions = Some(Err("The questions did not arrive.".into()));
                     if p.waiting {
@@ -1751,6 +1951,7 @@ impl<'a> Engine<'a> {
     pub fn refuse(&self, st: &mut State, job: &Job) {
         match job {
             Job::Questions { seq, .. } => self.complete(st, Done::Questions { seq: *seq, res: Err("offline".into()) }),
+            Job::Easier { seq, .. } => self.complete(st, Done::Easier { seq: *seq, res: Err("The easier version could not be written just now.".into()) }),
             _ => {
                 let _ = self.act(st, Action::CancelWait);
             }
@@ -1775,12 +1976,26 @@ impl<'a> Engine<'a> {
             Done::Questions { seq, res } => {
                 if let Some(p) = st.passage.as_mut() {
                     if p.seq == seq && p.questions.is_none() {
+                        if let (Ok(qs), Some(key)) = (&res, &p.qkey) {
+                            if let Ok(j) = serde_json::to_string(qs) {
+                                let _ = self.store.cache_questions(key, &j);
+                            }
+                        }
                         p.questions = Some(res);
                         if p.waiting {
                             self.passage_proceed(st);
                         }
                     }
                 }
+            }
+            Done::Easier { seq, res } => {
+                let Some(p) = st.passage.as_mut().filter(|p| p.seq == seq) else { return };
+                if let Ok(list) = &res {
+                    if let Ok(j) = serde_json::to_string(list) {
+                        let _ = self.store.cache_questions(&format!("easy:{}", passage_key(&p.sents, 0)), &j);
+                    }
+                }
+                p.easier = Some(res);
             }
             Done::Checked { seq, res } => {
                 let Some(p) = st.passage.as_mut() else { return };
@@ -1860,6 +2075,9 @@ impl<'a> Engine<'a> {
     fn session_view(&self, s: &Session) -> Value {
         let open = matches!(s.phase, Phase::SelfGrade | Phase::Feedback | Phase::AskWaiting);
         let write = s.mode == "write";
+        // Nothing stands round the sentence when the Latin is the answer, or when the
+        // placement check asks which verse it is: the verses beside it are the other choices.
+        let bare = write || s.mode == "placement";
         let around = |w: &crate::store::Word| json!({"form": w.form, "glue": w.glue, "after": w.after, "gloss": w.gloss, "lemma": w.lemma, "long": w.long, "parse": w.parse, "glossed": false, "unsure": false});
         let exercise = s.ex.as_ref().filter(|_| s.phase != Phase::Card && s.phase != Phase::Summary).map(|ex| {
             let words: Vec<Value> = ex
@@ -1904,14 +2122,14 @@ impl<'a> Engine<'a> {
                 "id": ex.id,
                 "citation": ex.citation,
                 // The sentence before, when this one opens its verse or is the whole of it.
-                "context": if write || !ex.before.is_empty() { None } else { ex.context.clone() },
+                "context": if bare || !ex.before.is_empty() { None } else { ex.context.clone() },
                 // The rest of the verse, when the sentence is only part of one: the English
                 // it is checked against is the whole verse's.
-                "verse": (!write && !(ex.before.is_empty() && ex.after.is_empty())).then(|| json!({"before": ex.before, "after": ex.after})),
+                "verse": (!bare && !(ex.before.is_empty() && ex.after.is_empty())).then(|| json!({"before": ex.before, "after": ex.after})),
                 // The same, as words that open freely: what stands around the sentence is there
                 // to be understood, not to be worked out.
-                "lead": if write || (ex.before.is_empty() && !matches!(s.phase, Phase::Answering | Phase::Spot)) { Vec::new() } else { ex.lead.iter().map(around).collect::<Vec<_>>() },
-                "trail": if write { Vec::new() } else { ex.trail.iter().map(around).collect::<Vec<_>>() },
+                "lead": if bare || (ex.before.is_empty() && !matches!(s.phase, Phase::Answering | Phase::Spot)) { Vec::new() } else { ex.lead.iter().map(around).collect::<Vec<_>>() },
+                "trail": if bare { Vec::new() } else { ex.trail.iter().map(around).collect::<Vec<_>>() },
                 "difficulty": ex.difficulty,
                 "words": words,
                 // The English to be put into Latin is the question, so it is shown from the start.
@@ -1970,7 +2188,7 @@ impl<'a> Engine<'a> {
     }
 
     fn passage_view(&self, p: &Passage) -> Value {
-        let again = p.phase == PPhase::Again;
+        let again = matches!(p.phase, PPhase::Again | PPhase::Done);
         // After the questions, the English is shown for the sentences that were asked about.
         // One that is about to be translated keeps its English back, so that translating it
         // is a test of the Latin and not of memory; so does one that was never asked about,
@@ -2001,9 +2219,12 @@ impl<'a> Engine<'a> {
                     })
                     .collect();
                 let understood = p.phase == PPhase::Results && asked(i) && !redo.contains(&i);
+                // The English is a verse's: where the next sentence is of the same verse, it
+                // is given once, under the last of them.
+                let repeated = again && p.sents.get(i + 1).is_some_and(|next| next.reference == ex.reference && !ex.reference.is_empty());
                 json!({
                     "n": i + 1, "citation": ex.citation, "words": words,
-                    "reference": (again || understood).then(|| ex.reference.clone()),
+                    "reference": ((again && !repeated) || understood).then(|| ex.reference.clone()),
                     // True when a question was asked about this sentence.
                     "asked": p.phase == PPhase::Results && asked(i),
                 })
@@ -2025,6 +2246,27 @@ impl<'a> Engine<'a> {
         json!({
             "title": p.title, "phase": p.phase, "sentences": sents, "questions": questions, "results": results,
             "waiting": p.waiting, "reread": p.reread, "free": p.free, "lookups": p.glossed.len(),
+            // The easier version, sentence for sentence: its words open freely, and are not stored.
+            "easier": p.easier.as_ref().filter(|_| matches!(p.phase, PPhase::Reading | PPhase::Questions)).map(|e| match e {
+                Ok(list) if list.is_empty() => json!({"waiting": true}),
+                Ok(list) => json!({"sentences": list.iter().map(|s| json!({
+                    "words": punctuated(&s.latin, &s.words).into_iter().map(|(w, after)| json!({
+                        "form": w.form, "glue": false, "after": after, "gloss": w.gloss, "lemma": w.lemma, "long": "", "parse": w.parse, "glossed": false,
+                    })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>()}),
+                Err(e) => json!({"error": e}),
+            }),
+            "recap": p.recap.as_ref().filter(|_| p.phase == PPhase::Done).map(|r| {
+                let plan = self.plan();
+                json!({
+                    "words": r.words, "lookups": r.lookups, "asked": r.asked, "right": r.right,
+                    "level_before": r.before, "level_after": r.after, "translated": r.translated, "average": r.average,
+                    "chapter": r.chapter, "book": r.book, "words_today": r.words_today, "words_total": r.words_total,
+                    "streak": r.streak, "rate": r.rate, "usual": r.usual, "milestones": r.milestones, "eased": r.eased, "pace": r.pace, "usual_pace": r.usual_pace,
+                    "cefr": learner::cefr(self.store),
+                    "next": plan.iter().find(|s| !s.done).map(Step::json),
+                })
+            }),
         })
     }
 
@@ -2040,9 +2282,11 @@ impl<'a> Engine<'a> {
         let plan = self.plan();
         let now = paths::now();
         let today = self.store.day_of(now);
-        let (counts, streak, _) = self.activity();
+        let (counts, streak, _, spare) = self.activity();
         let cov = self.store.coverage();
         self.snapshot(&cov);
+        let rows = learner::readings(self.store, 0);
+        let day = self.store.day_start();
         // Someone who has done nothing yet is asked, once, whether they have Latin already.
         let welcome = counts.is_empty() && self.store.pref("welcomed").is_none();
         let active = st
@@ -2050,7 +2294,7 @@ impl<'a> Engine<'a> {
             .as_ref()
             .filter(|s| s.phase != Phase::Summary)
             .map(|s| json!({"kind": "session", "label": s.label, "done": s.done, "target": s.target}))
-            .or_else(|| st.passage.as_ref().map(|p| json!({"kind": "passage", "label": p.title})));
+            .or_else(|| st.passage.as_ref().filter(|p| p.phase != PPhase::Done).map(|p| json!({"kind": "passage", "label": p.title})));
         json!({
             "level": ability.unwrap_or(learner::START_LEVEL),
             "level_label": learner::level_label(ability.unwrap_or(learner::START_LEVEL)),
@@ -2058,6 +2302,12 @@ impl<'a> Engine<'a> {
             "plan": plan.iter().map(Step::json).collect::<Vec<_>>(),
             "all_done": plan.iter().all(|s| s.done),
             "streak": streak,
+            // Days off in hand: a missed day uses one and the run goes on.
+            "spare": spare,
+            "words_today": rows.iter().filter(|r| r.ts >= day).map(|r| r.words).sum::<i64>(),
+            "words_week": rows.iter().filter(|r| r.ts >= day - 6 * DAY).map(|r| r.words).sum::<i64>(),
+            "words_total": rows.iter().map(|r| r.words).sum::<i64>(),
+            "lookup_rate": learner::lookup_rate(&rows, 0, 5),
             "today": today,
             "today_count": counts.get(&today).copied().unwrap_or(0),
             "activity": counts.iter().map(|(d, n)| json!([d, n])).collect::<Vec<_>>(),
@@ -2076,29 +2326,49 @@ impl<'a> Engine<'a> {
     }
 
     /// Work done on each of the learner's days in the past year, the run of days up to
-    /// today, and the longest run in that year.
-    fn activity(&self) -> (HashMap<i64, i64>, i64, i64) {
+    /// today, the longest run in that year, and the days off still in hand.
+    fn activity(&self) -> (HashMap<i64, i64>, i64, i64, i64) {
         let now = paths::now();
         let today = self.store.day_of(now);
         let mut counts: HashMap<i64, i64> = HashMap::new();
         for (ts, _, _, _) in self.store.attempts_since(now - 372 * DAY) {
             *counts.entry(self.store.day_of(ts)).or_default() += 1;
         }
-        let mut streak = 0;
-        let mut day = if counts.contains_key(&today) { today } else { today - 1 };
-        while counts.contains_key(&day) {
-            streak += 1;
-            day -= 1;
-        }
         let mut days: Vec<i64> = counts.keys().copied().collect();
         days.sort();
-        let (mut best, mut run, mut prev) = (0i64, 0i64, i64::MIN);
-        for d in days {
-            run = if d == prev + 1 { run + 1 } else { 1 };
-            best = best.max(run);
-            prev = d;
+        let (streak, best, spare) = learner::streak(&days, today);
+        (counts, streak, best, spare)
+    }
+
+    /// The milestones: each a number to reach, in the order they come within their kind.
+    fn milestones(&self) -> Vec<Milestone> {
+        let books = self.store.books().unwrap_or_default();
+        let (mut chapters_read, mut finished) = (0i64, 0i64);
+        for (book, mark) in &self.store.bookmarks() {
+            if books.iter().any(|b| b.id == *book) {
+                chapters_read += self.store.chapters_read(*book, *mark);
+                finished += self.store.book_finished(*book) as i64;
+            }
         }
-        (counts, streak, best)
+        let chapters_total: i64 = books.iter().map(|b| b.chapters).sum();
+        let words: i64 = learner::readings(self.store, 0).iter().map(|r| r.words).sum();
+        let cefr = learner::cefr(self.store);
+        let band = cefr.index as i64;
+        let mut out: Vec<Milestone> = Vec::new();
+        let mut ladder = |kind: &'static str, have: i64, steps: &[(i64, &str)]| {
+            for (goal, title) in steps {
+                out.push(Milestone { kind, title: title.to_string(), goal: *goal, have: have.min(*goal), done: have >= *goal });
+            }
+        };
+        ladder("read", words, &[(500, "500 words of Latin read"), (2_500, "2,500 words read"), (10_000, "10,000 words read"), (40_000, "40,000 words read"), (100_000, "100,000 words: as much as the New Testament")]);
+        ladder("passages", self.store.passages_read(), &[(1, "Your first passage"), (10, "10 passages read"), (50, "50 passages read"), (150, "150 passages read"), (400, "400 passages read")]);
+        ladder("chapters", chapters_read, &[(1, "A whole chapter read"), (5, "5 chapters read"), (21, "21 chapters: the length of John"), (60, "60 chapters read"), (chapters_total.max(61), "The whole New Testament")]);
+        ladder("books", finished, &[(1, "A whole book finished"), (4, "Four books finished")]);
+        ladder("sentences", self.store.sentences_done(), &[(25, "25 sentences translated"), (100, "100 sentences translated"), (500, "500 sentences translated"), (2000, "2,000 sentences translated")]);
+        ladder("words", self.store.coverage().evidenced as i64, &[(25, "25 words shown"), (100, "100 words shown"), (300, "300 words shown"), (750, "750 words shown"), (1500, "1,500 words shown")]);
+        ladder("streak", self.activity().2, &[(3, "Three days running"), (7, "A week without a gap"), (30, "Thirty days running"), (100, "A hundred days running")]);
+        ladder("level", band, &[(2, "Gradus III: elementary reader"), (3, "Gradus IV: intermediate reader"), (4, "Gradus V: upper intermediate reader")]);
+        out
     }
 
     /// Note today's level and the number of words shown, once a day, so that Progress can
@@ -2280,7 +2550,8 @@ impl<'a> Engine<'a> {
         recent.reverse();
         self.snapshot(&cov);
         let cefr = learner::cefr(self.store);
-        let (_, streak, best_streak) = self.activity();
+        let (_, streak, best_streak, spare) = self.activity();
+        let rows = learner::readings(self.store, 0);
 
         // The last twelve weeks, oldest first: what was done in each.
         let today = self.store.day_of(now);
@@ -2308,31 +2579,28 @@ impl<'a> Engine<'a> {
         let chapters_total: i64 = books.iter().map(|b| b.chapters).sum();
         let passages = self.store.passages_read();
         let sentences = self.store.sentences_done();
-        let shown = cov.evidenced as i64;
 
-        // Milestones: each a number to reach, in the order they come within their kind.
-        let band = ["Pre-A1", "A1", "A2", "B1", "B2"].iter().position(|b| *b == cefr.band).unwrap_or(0) as i64;
-        let mut milestones: Vec<Value> = Vec::new();
-        let mut ladder = |kind: &str, have: i64, steps: &[(i64, &str)]| {
-            for (goal, title) in steps {
-                milestones.push(json!({"kind": kind, "title": title, "goal": goal, "have": have.min(*goal), "done": have >= *goal}));
-            }
-        };
-        ladder("passages", passages, &[(1, "Your first passage"), (10, "10 passages read"), (50, "50 passages read"), (150, "150 passages read"), (400, "400 passages read")]);
-        ladder("chapters", chapters_read, &[(1, "A whole chapter read"), (5, "5 chapters read"), (21, "21 chapters: the length of John"), (60, "60 chapters read"), (chapters_total.max(61), "The whole New Testament")]);
-        ladder("books", finished.len() as i64, &[(1, "A whole book finished"), (4, "Four books finished")]);
-        ladder("sentences", sentences, &[(25, "25 sentences translated"), (100, "100 sentences translated"), (500, "500 sentences translated"), (2000, "2,000 sentences translated")]);
-        ladder("words", shown, &[(25, "25 words shown"), (100, "100 words shown"), (300, "300 words shown"), (750, "750 words shown"), (1500, "1,500 words shown")]);
-        ladder("streak", best_streak, &[(3, "Three days running"), (7, "A week without a gap"), (30, "Thirty days running"), (100, "A hundred days running")]);
-        ladder("level", band, &[(2, "A2: elementary reader"), (3, "B1: intermediate reader"), (4, "B2: upper intermediate reader")]);
+        let milestones = self.milestones();
 
         json!({
-            "streak": streak, "best_streak": best_streak,
+            "streak": streak, "best_streak": best_streak, "spare": spare,
             "weeks": weeks.iter().map(|w| json!({"sentences": w.0, "passages": w.1})).collect::<Vec<_>>(),
             "history": self.history().iter().map(|h| json!({"day": h.0, "words": h.1, "level": h.2})).collect::<Vec<_>>(),
             "today": today,
-            "reading": {"passages": passages, "chapters": chapters_read, "chapters_total": chapters_total, "finished": finished, "sentences": sentences},
+            "reading": {
+                "passages": passages, "chapters": chapters_read, "chapters_total": chapters_total, "finished": finished, "sentences": sentences,
+                "words": rows.iter().map(|r| r.words).sum::<i64>(),
+                "words_week": rows.iter().filter(|r| r.ts >= now - 7 * DAY).map(|r| r.words).sum::<i64>(),
+                // Look-ups per hundred words: over the last five passages, and the five before.
+                "lookup_rate": learner::lookup_rate(&rows, 0, 5),
+                "lookup_rate_before": learner::lookup_rate(&rows, 5, 5),
+                // Words a minute, over the same two stretches.
+                "pace": learner::pace(&rows, 0, 5),
+                "pace_before": learner::pace(&rows, 5, 5),
+            },
             "milestones": milestones,
+            // What moves the level, and by how much: said in one place, beside the numbers.
+            "influence": learner::INFLUENCE.iter().map(|(what, share, why)| json!({"what": what, "share": share, "why": why})).collect::<Vec<_>>(),
             "level": ability, "level_label": learner::level_label(ability),
             "cefr": cefr,
             "attempts": self.store.counted_attempts(),
@@ -2360,13 +2628,13 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// Go back to the bottom of A1, keeping the history of what was done. Whatever is in
+    /// Go back to the bottom of Gradus II, keeping the history of what was done. Whatever is in
     /// progress is closed, since it was chosen for the old level.
     pub fn restart_level(&self, st: &mut State) -> Result<()> {
-        self.store.set_ability(learner::START_LEVEL)?;
+        self.store.place(learner::START_LEVEL)?;
         st.session = None;
         st.passage = None;
-        st.notice = Some("Your level is back at the start of A1. The sentences will be short and simple again, and get harder as you do.".into());
+        st.notice = Some("Your level is back at the start of Gradus II. The sentences will be short and simple again, and get harder as you do.".into());
         Ok(())
     }
 
@@ -2425,7 +2693,7 @@ impl<'a> Engine<'a> {
         if let Some(l) = v["level"].as_f64() {
             // Placement: only the offered starting points are accepted.
             if PLACEMENTS.iter().any(|p| (p.2 - l).abs() < 1e-6) {
-                self.store.set_ability(l)?;
+                self.store.place(l)?;
                 self.store.set_pref("welcomed", "1")?;
             }
         }
@@ -2467,7 +2735,11 @@ const READING: [(&str, &[&str]); 7] = [
 /// The difficulty the placement check starts at, and how far each of its sentences moves
 /// from the one before: large steps first, to cover the ground, then small ones.
 const PLACEMENT_START: f64 = 18.0;
-const PLACEMENT_STEPS: [f64; 6] = [14.0, 12.0, 10.0, 8.0, 6.0, 5.0];
+const PLACEMENT_STEPS: [f64; 8] = [14.0, 12.0, 10.0, 8.0, 6.0, 5.0, 4.0, 4.0];
+/// How far under the difficulty the check ended at the level is set.
+const PLACEMENT_MARGIN: f64 = 6.0;
+/// The answer for someone who cannot say: it counts as wrong, and saves a guess.
+const CANNOT_TELL: &str = "I cannot tell";
 
 /// First-time explanations that can be marked as read.
 const GUIDES: [&str; 3] = ["reading", "sentence", "write"];
@@ -2487,6 +2759,47 @@ fn same_latin(a: &str, b: &str) -> bool {
     };
     let (a, b) = (norm(a), norm(b));
     !a.is_empty() && a == b
+}
+
+/// The words of an easier sentence, each with the punctuation that follows it in the
+/// sentence as written. The model gives the words bare; the marks are found by walking the
+/// text. A word that cannot be found keeps no mark.
+fn punctuated<'a>(latin: &str, words: &'a [crate::ai::ComposedWord]) -> Vec<(&'a crate::ai::ComposedWord, String)> {
+    let mut rest = latin;
+    words
+        .iter()
+        .map(|w| {
+            let mut after = String::new();
+            if let Some(at) = rest.find(w.form.as_str()) {
+                rest = &rest[at + w.form.len()..];
+                after = rest.chars().take_while(|c| !c.is_alphanumeric() && !c.is_whitespace()).collect();
+                rest = &rest[after.len()..];
+            }
+            (w, after)
+        })
+        .collect()
+}
+
+/// A number to reach.
+#[derive(Clone, Debug, Serialize)]
+pub struct Milestone {
+    pub kind: &'static str,
+    pub title: String,
+    pub goal: i64,
+    pub have: i64,
+    pub done: bool,
+}
+
+/// What a passage's questions are kept under: its words and how many detail questions were
+/// asked for. It goes by the text, not by sentence numbers, which change when the corpus is
+/// rebuilt. (FNV-1a, written out so that the key is the same on every build.)
+fn passage_key(sents: &[Exercise], details: usize) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in sents.iter().flat_map(|e| e.text.bytes().chain(std::iter::once(b'|'))) {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}:{}:{details}", sents.len())
 }
 
 /// Where a message points, when it tells the learner to go somewhere: (label, address).

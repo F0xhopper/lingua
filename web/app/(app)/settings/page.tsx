@@ -113,7 +113,7 @@ export default function SettingsPage() {
       setRestarting(false);
       await refresh();
       void settings.reload();
-      say("Your level is back at the start of A1.");
+      say("Your level is back at the start of Gradus II.");
     } catch (e) {
       say(e instanceof ApiError ? e.message : "Could not do that.");
     }
@@ -322,13 +322,13 @@ export default function SettingsPage() {
           )}
           {line(
             "Placement check",
-            "Six short sentences that get harder or easier as you go, to set your level where you actually read. For when the sentences feel much too easy or too hard.",
+            "Eight short sentences that get harder or easier as you go, each with a question on what it says, to set your level where you actually read. For when the sentences feel much too easy or too hard.",
             <button className="btn btn-sm" onClick={placement} disabled={busy !== null}>
               Take the check
             </button>,
           )}
           {line(
-            "Start again from A1",
+            "Start again from the beginning",
             `You are at ${s.cefr.band}. This puts your level back to the very start, with short simple sentences, and keeps your history and words.`,
             restarting ? (
               <span className="flex flex-wrap items-center gap-2">

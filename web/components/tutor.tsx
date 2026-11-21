@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, Check, Copy, CornerDownLeft, Eye, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
-import { TutorMark } from "@/components/ornaments";
+import { Owl } from "@/components/ornaments";
 import { Working } from "@/components/ui";
 import { api, ApiError, stream } from "@/lib/api";
 import { findCited, flash } from "@/lib/flash";
@@ -276,9 +276,11 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
   return (
     <aside className="tutor-panel" role="complementary" aria-label="Latin tutor">
       <header className="flex items-center gap-3 px-5 pb-2 pt-5">
-        <TutorMark size={38} />
+        <Owl size={38} mood={asking ? "thinking" : "calm"} />
         <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold leading-tight">Latin tutor</h2>
+          <h2 className="text-[15px] font-semibold leading-tight">
+            Noctua <span className="font-normal text-muted">· your Latin tutor</span>
+          </h2>
           <p className="text-[12.5px] text-muted">Answers from the text, with the passage behind each point</p>
         </div>
         {turns.length > 0 && (

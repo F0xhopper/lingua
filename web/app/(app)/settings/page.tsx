@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { FocusEditor } from "@/components/focus";
 import { Card, ErrorNote, PageHeader, Skeleton } from "@/components/ui";
 import { api, ApiError, authHeaders } from "@/lib/api";
 import { API_BASE, AUTH_ENABLED } from "@/lib/config";
@@ -155,13 +155,8 @@ export default function SettingsPage() {
     <div className="page rise">
       <PageHeader title="Settings" />
 
-      <Card left="Practice" right={s.ai ? "" : "Self-rating only"}>
+      <Card left="Practice">
         <div>
-          {line(
-            "How you answer",
-            s.answer_mode === "typed" ? "Type a translation and have it checked. Slower, and the strongest evidence." : "Read, reveal, and rate yourself. Fast enough for a phone.",
-            <Choice label="How you answer" value={s.answer_mode} onChange={(v) => save({ answer_mode: v })} options={[{ value: "typed", label: "Typed" }, { value: "quick", label: "Quick" }]} />,
-          )}
           {line(
             "Explain new constructions",
             "The first time a sentence brings a construction you have not met, a short explanation comes before it. Each is explained once.",
@@ -260,16 +255,8 @@ export default function SettingsPage() {
         </div>
       </Card>
 
-      <Card left="What practice leans towards" className="mt-4">
-        <div>
-          {line(
-            s.focus.length || s.avoid.length ? [s.focus.length ? `Focus: ${s.focus.join(", ")}` : "", s.avoid.length ? `Avoid: ${s.avoid.join(", ")}` : ""].filter(Boolean).join(" · ") : "Nothing set",
-            "Skills to see more of, or to leave out for now. Without any, practice follows your weak points.",
-            <Link className="btn btn-sm" href="/practise#focus">
-              Choose
-            </Link>,
-          )}
-        </div>
+      <Card left="What practice leans towards" right="More of one thing, none of another" className="mt-4 scroll-mt-4" id="focus">
+        <FocusEditor />
       </Card>
 
       <Card left="Sources" right={books.data ? `${books.data.sentences.toLocaleString()} sentences` : ""} className="mt-4 scroll-mt-4" id="sources">

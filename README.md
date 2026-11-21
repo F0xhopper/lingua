@@ -24,7 +24,7 @@ pnpm install
 pnpm dev                           # the app on http://localhost:3000
 ```
 
-`--dev` is for your own machine only: every request is the same local user. Set `ANTHROPIC_API_KEY` before `serve` to have translations graded; without it you compare with the reference and rate yourself.
+`--dev` is for your own machine only: every request is the same local user. Set `ANTHROPIC_API_KEY` before `serve`: every answer is checked by the model, so without it sentences can be read and looked up but not answered.
 
 ## Launch it
 
@@ -107,12 +107,12 @@ Any step of today's plan can be started from its row, and a message that tells y
 
 In a sentence:
 
-- Tap a word for its meaning or its parse. Each costs a little score. A meaning also stores the word for review; a parse is help with the form and does not. **Not sure** stores it with no cost and without showing it.
-- A sentence too slight to translate by itself is set together with its neighbours in the same verse. The treebank cuts verses very small, so three words that give the reason for what was just said (*quadriduanus enim est*) come with what was said (*Domine, iam fetet*). A sentence of fewer than five words with nothing to be joined to is not set in practice at all.
+- Tap a word and **Look up** shows its meaning and its form together. It costs a little score and stores the word for review. **Not sure** stores it with no cost and without showing it.
+- What is set is a whole thought. The treebank cuts verses very small, so a sentence too slight to translate by itself is set together with its neighbours in the same verse: three words that give the reason for what was just said (*quadriduanus enim est*) come with what was said (*Domine, iam fetet*), and words that only say who is speaking (*dicit ei Martha*) come with the speech. Practice passes over anything that still ends by introducing a speech, or is cut off at its conjunction, or has fewer than four words.
 - The sentence is shown where it stands on the page: the rest of its verse, or else the sentence before, runs on with it in grey as one paragraph, and the part to translate is in dark ink. The grey words open freely, at no cost and with nothing stored. Where the sentence before belongs to an earlier verse, its English is given under it, as far as that does not give your sentence away.
 - A word that is new to you comes with its meaning, under the sentence, at no cost. It is stored to come back in a later sentence. A word met only once or twice in the whole New Testament is always given and never stored: it is not worth a place in review.
 - The first time a sentence brings a construction you have not met, a short explanation comes before it (at most two in a session, each construction once; it can be turned off in Settings).
-- **Typed** mode has your translation graded, with errors tied to the exact Latin words. **Quick** mode is read, reveal, rate yourself, and tap the words you did not know.
+- Every answer is checked by the model, with errors tied to the exact Latin words. If the model cannot be reached nothing is recorded, and the answer stays in the box to be sent again. (Only the two-minute placement check is read and self-rated.)
 - After a miss you translate the part you got wrong once more before moving on.
 - After a good answer you sometimes get a quick check on one word ("what case is *mari*?"), answered from the treebank, not the model.
 - A session left half-way can be picked up on another device.

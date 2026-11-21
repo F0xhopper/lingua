@@ -86,8 +86,6 @@ export interface FixView {
   whole: boolean;
   typed: string | null;
   matched: boolean;
-  /** False when there is only a whole-verse reference: compare by eye. */
-  judged: boolean;
   expected: string | null;
 }
 
@@ -130,7 +128,6 @@ export interface SessionView {
   note: { right: boolean; text: string } | null;
   answer: string;
   grade: Grade | null;
-  self_score: number | null;
   applied: { before: number; after: number; learned: string[] } | null;
   qa: { q: string; a: string }[];
   fix: FixView | null;
@@ -166,7 +163,6 @@ export interface TutorView {
   notice_link: NoticeLink | null;
   composing: boolean;
   ai: boolean;
-  answer_mode: "typed" | "quick";
   /** How much is waiting for review. */
   due: number;
   /** First-time explanations already read. */
@@ -326,7 +322,6 @@ export interface SettingsView {
   passage_length: number;
   passages_per_day: number;
   practice_goal: number;
-  answer_mode: "typed" | "quick";
   /** Whether a construction is explained the first time a sentence brings it. */
   explain_new: boolean;
   level: number;
@@ -354,11 +349,12 @@ export type Action =
   | { type: "focus_text"; text: string }
   | { type: "card_continue" | "reveal" | "give_up" | "skip" | "cancel_wait" | "next" | "retry" | "fix_next" | "fix_skip" | "probe_next" | "end" | "continue" | "close" }
   | { type: "spot" | "probe"; choice: number }
-  | { type: "gloss" | "parse" | "unsure"; word: number }
+  | { type: "gloss" | "unsure"; word: number }
   | { type: "answer" | "fix"; text: string }
-  | { type: "rate"; rating: number; missed: number[] }
+  /** The placement check only: how well a sentence was read, 1 (lost) to 4 (fully). */
+  | { type: "rate"; rating: number }
   | { type: "ask"; question: string }
-  | { type: "p_gloss" | "p_parse"; pos: number }
+  | { type: "p_gloss"; pos: number }
   | { type: "p_proceed" | "p_done" }
   | { type: "p_finish"; unsure: number[] }
   | { type: "p_answers"; answers: string[] }

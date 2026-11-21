@@ -11,15 +11,11 @@ interface Props {
   words: WordView[];
   /** Lookups allowed (while translating or reading). */
   onGloss?: (i: number) => void;
-  onParse?: (i: number) => void;
   onUnsure?: (i: number) => void;
   /** Words to underline as mistaken. */
   errors?: Set<number>;
   /** A word to pick out (the subject of a question, or the part to translate again). */
   focus?: Set<number>;
-  /** When set, tapping a word toggles it in this set instead of opening it. */
-  picked?: Set<number>;
-  onPick?: (i: number) => void;
   small?: boolean;
   busy?: boolean;
   /** Hide meanings even where the server sent them (while a form is being asked about). */
@@ -77,7 +73,7 @@ export function Listen({ text, className = "" }: { text: string; className?: str
  * A line of Latin whose words can be tapped. The chosen word's details appear in a strip
  * below the line, which works the same with a mouse and a thumb.
  */
-export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked, onPick, small, busy, sealed, versal, given, lead = [], trail = [] }: Props) {
+export function Latin({ words, onGloss, onUnsure, errors, focus, small, busy, sealed, versal, given, lead = [], trail = [] }: Props) {
   const [open, setOpen] = useState<number | null>(null);
   // A word of the surrounding text that has been opened: counted through the lead, then the trail.
   const [around, setAround] = useState<number | null>(null);
@@ -111,7 +107,7 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
       </span>
     ));
   const { reading } = useReading();
-  const interactive = Boolean(onGloss || onPick) || words.some((w) => w.gloss);
+  const interactive = Boolean(onGloss) || words.some((w) => w.gloss);
   const w = open !== null ? words[open] : null;
   const marks = reading.punctuation === "on";
   const macrons = reading.macrons === "on";
@@ -126,16 +122,15 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
               className="word"
               role={interactive ? "button" : undefined}
               tabIndex={interactive ? 0 : undefined}
-              data-open={open === i && !onPick}
-              data-glossed={word.glossed && !picked}
+              data-open={open === i}
+              data-glossed={word.glossed}
               data-given={given && word.new && !word.glossed}
-              data-unsure={word.unsure || picked?.has(i)}
+              data-unsure={word.unsure}
               data-error={errors?.has(i)}
               data-focus={focus?.has(i)}
               data-static={!interactive}
               onClick={() => {
                 if (!interactive) return;
-                if (onPick) return onPick(i);
                 setAround(null);
                 setOpen(open === i ? null : i);
               }}
@@ -170,12 +165,11 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
         </div>
       )}
 
-      {w && open !== null && !onPick && (
+      {w && open !== null && (
         <div className="inset rise mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 px-3.5 py-2.5" aria-live="polite">
           <span className="serif text-[19px] italic" lang="la">{w.form}</span>
           {!sealed && (w.gloss !== null || w.parse !== null) ? (
             <span className="min-w-0 flex-1 text-[13.5px]">
-              {/* A parse can be asked for on its own: the meaning then stays closed. */}
               {w.gloss !== null && (
                 <>
                   <span className="serif text-[16px]" lang="la">{headword(w, macrons)}</span>
@@ -191,12 +185,7 @@ export function Latin({ words, onGloss, onParse, onUnsure, errors, focus, picked
             <span className="flex flex-wrap gap-1.5">
               {w.gloss === null && (
                 <button className="btn btn-sm" disabled={busy} onClick={() => onGloss(open)}>
-                  Meaning
-                </button>
-              )}
-              {w.parse === null && onParse && (
-                <button className="btn btn-sm" disabled={busy} onClick={() => onParse(open)}>
-                  Parse
+                  Look up
                 </button>
               )}
               <button

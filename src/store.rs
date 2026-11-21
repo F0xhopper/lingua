@@ -96,6 +96,26 @@ pub struct Exercise {
     pub lead_english: Option<String>,
 }
 
+/// Words that leave a sentence hanging when it ends on one: the treebank has cut it off
+/// from the clause they lead into ("propterea dixi quia").
+const DANGLING: [&str; 16] = ["quia", "quod", "quoniam", "ut", "ne", "si", "nisi", "et", "sed", "aut", "vel", "atque", "ac", "cum", "dum", "que"];
+/// The fewest words that make something worth translating on its own.
+const STANDS_MIN: usize = 4;
+
+impl Exercise {
+    /// True when the sentence ends by announcing speech that is not part of it.
+    pub fn opens_speech(&self) -> bool {
+        self.words.last().is_some_and(|w| w.after == ":")
+    }
+
+    /// True when this is a whole thought, fit to be translated by itself: not a couple of
+    /// words, not the introduction to something said, and not cut off at a conjunction.
+    pub fn stands(&self) -> bool {
+        let Some(last) = self.words.last() else { return false };
+        self.source != Source::Vulgate || (self.words.len() >= STANDS_MIN && !self.opens_speech() && !DANGLING.contains(&last.lemma.to_lowercase().as_str()))
+    }
+}
+
 /// A sentence set for translation on its own has at least this many words, where its verse
 /// has more to give, and a joined one no more than `UNIT_MAX`.
 pub const UNIT_MIN: i64 = 6;
@@ -710,6 +730,13 @@ impl Store {
             } else {
                 break;
             }
+        }
+        // A sentence that only says who is speaking ("et dixit ad eos:") is set with what
+        // was said, where that is within reach.
+        while self.load_vulgate(verse[hi].0).map(|ex| ex.opens_speech()).unwrap_or(false) {
+            let Some(n) = next(hi).filter(|n| fits(total, *n)) else { break };
+            total += verse[n].1;
+            hi = n;
         }
         verse[lo..=hi].iter().map(|v| v.0).collect()
     }

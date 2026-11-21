@@ -30,6 +30,15 @@ struct Cand {
     book_id: i64,
 }
 
+/// How many candidates are looked at for one that is a whole thought before any is taken.
+const STANDS_TRIES: usize = 12;
+
+/// True when the sentence, set with its neighbours as it would be for translation, is a
+/// whole thought: not the introduction to something said, nor cut off in the middle.
+pub fn stands(store: &Store, id: i64) -> bool {
+    store.load_unit(id).map(|(ex, _)| ex.stands()).unwrap_or(false)
+}
+
 fn candidates(store: &Store, cond: &str, lo: f64, hi: f64, limit: i64) -> Vec<Cand> {
     let sql = format!(
         "SELECT s.id, s.difficulty, (SELECT group_concat(skill) FROM sentence_skills k WHERE k.sentence_id = s.id), s.book_id
@@ -188,15 +197,31 @@ pub fn pick_adaptive(store: &Store, exclude: &[i64]) -> Option<i64> {
             w
         })
         .collect();
-    let total: f64 = weights.iter().sum();
-    let mut roll = rand::thread_rng().gen::<f64>() * total;
-    for (c, w) in cands.iter().zip(&weights) {
-        roll -= w;
-        if roll <= 0.0 {
-            return Some(c.id);
+    // Draw by weight, passing over what is not a whole thought. If nothing whole turns up,
+    // the first one drawn is better than nothing.
+    let mut weights = weights;
+    let mut first = None;
+    for _ in 0..STANDS_TRIES {
+        let total: f64 = weights.iter().sum();
+        if total <= 0.0 {
+            break;
         }
+        let mut roll = rand::thread_rng().gen::<f64>() * total;
+        let mut at = cands.len() - 1;
+        for (i, w) in weights.iter().enumerate() {
+            roll -= w;
+            if roll <= 0.0 {
+                at = i;
+                break;
+            }
+        }
+        if stands(store, cands[at].id) {
+            return Some(cands[at].id);
+        }
+        first.get_or_insert(cands[at].id);
+        weights[at] = 0.0;
     }
-    cands.last().map(|c| c.id)
+    first.or_else(|| cands.last().map(|c| c.id))
 }
 
 /// Spread `n` picks across a difficulty-sorted list so a drill climbs from easy to hard.
@@ -227,7 +252,15 @@ fn climb(store: &Store, mut cands: Vec<Cand>, n: usize) -> Vec<i64> {
         .map(|i| {
             let lo = (i as f64 * step) as usize;
             let hi = (((i + 1) as f64 * step) as usize).min(pool.len()).max(lo + 1);
-            pool[rng.gen_range(lo..hi)].id
+            // From this step of the climb, a sentence that is a whole thought where there is one.
+            let mut pick = pool[rng.gen_range(lo..hi)].id;
+            for _ in 0..STANDS_TRIES.min(hi - lo) {
+                if stands(store, pick) {
+                    break;
+                }
+                pick = pool[rng.gen_range(lo..hi)].id;
+            }
+            pick
         })
         .collect()
 }
@@ -305,6 +338,11 @@ pub fn sentence_for_lemma(store: &Store, lemma: &str, exclude: &[i64]) -> Option
         // The due word itself is unknown by definition, so it is not held against the sentence.
         let cost = |c: &Cand| c.unknown.saturating_sub(1) as f64 * 25.0 + (c.difficulty - (ability - 5.0)).max(0.0);
         cands.sort_by(|a, b| cost(a).partial_cmp(&cost(b)).unwrap());
+        // Of the best few, one that is a whole thought where there is one.
+        let whole: Vec<i64> = cands.iter().take(STANDS_TRIES).filter(|c| stands(store, c.id)).take(4).map(|c| c.id).collect();
+        if !whole.is_empty() {
+            return Some(whole[rand::thread_rng().gen_range(0..whole.len())]);
+        }
         let top = cands.len().min(4);
         return Some(cands[rand::thread_rng().gen_range(0..top)].id);
     }
@@ -373,7 +411,9 @@ pub fn to_write(store: &Store, n: usize) -> Vec<i64> {
     let short = "s.n_tokens BETWEEN 3 AND 9 AND s.reference != ''";
     // The English must be about as long as the Latin: a longer verse has words that were
     // left out of the corpus, and would ask for Latin that is not there to compare with.
-    let fits = "length(s.reference) - length(replace(s.reference, ' ', '')) + 1 <= s.n_tokens * 2 + 3";
+    // A colon in the English marks speech being introduced or a second clause, and in a
+    // verse with one sentence that part is usually what was left out ("Because they said: ...").
+    let fits = "length(s.reference) - length(replace(s.reference, ' ', '')) + 1 <= s.n_tokens * 2 + 3 AND s.reference NOT LIKE '%:%'";
     let mut out: Vec<i64> = Vec::new();
     for cond in [format!("{scope} AND {recent} AND {short} AND {alone} AND {fits}"), format!("{short} AND {alone} AND {fits}")] {
         // Easiest first: writing Latin is much harder than reading it.

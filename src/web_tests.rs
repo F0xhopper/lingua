@@ -107,6 +107,29 @@ fn complete(store: &Store, rate: f64, d: Done) -> Value {
     e.view(&st)
 }
 
+/// Answer the sentence on screen and have it graded as the tutor would: 1 is lost, 2 partly,
+/// 3 mostly and 4 fully. `missed` are words the tutor says were not known.
+fn answered(store: &Store, rate: f64, rating: usize, missed: Vec<usize>) -> (Option<Job>, Value) {
+    let (job, _) = act_ai(store, rate, Action::Answer { text: "an answer".into() });
+    let seq = match job {
+        Some(Job::Grade { seq, .. }) | Some(Job::GradeLatin { seq, .. }) => seq,
+        _ => panic!("the answer was not sent to be graded"),
+    };
+    let ex = State::load(store).session.unwrap().ex.unwrap();
+    let score = [10, 45, 75, 100][rating - 1];
+    let mut g = grade(score, &ex.skills, false);
+    for r in g.skill_results.iter_mut() {
+        r.result = if score >= 70 { "correct" } else if score >= 40 { "partial" } else { "wrong" }.into();
+    }
+    g.missed_lemmas = missed.iter().map(|i| ex.words[*i].lemma.clone()).collect();
+    (None, complete(store, rate, Done::Graded { seq, res: Ok(g) }))
+}
+
+/// The dictionary form of a word of the sentence on screen, which the view keeps back.
+fn lemma_at(store: &Store, i: usize) -> String {
+    State::load(store).session.unwrap().ex.unwrap().words[i].lemma.clone()
+}
+
 fn phase(v: &Value) -> &str {
     v["session"]["phase"].as_str().unwrap_or("none")
 }
@@ -157,8 +180,7 @@ fn a_new_learner_starts_at_the_bottom_and_is_given_a_plan() {
     assert_eq!(e.today(&State::default())["welcome"], false, "a starting point was chosen, so the offer is not made again");
     // Starting again returns to the bottom, closes what was in progress, and keeps the history.
     act(&s, 0.0, Action::Practise);
-    act(&s, 0.0, Action::Reveal);
-    act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, 0.0, 4, vec![]);
     let mut st = State::load(&s);
     Engine::new(&s, false).restart_level(&mut st).unwrap();
     assert_eq!(s.ability(), Some(learner::START_LEVEL));
@@ -183,36 +205,41 @@ fn answers_stay_hidden_until_the_learner_has_committed() {
     assert!(ex["reference"].is_null(), "no translation before an answer");
     assert!(ex["skills"].is_null());
     for w in ex["words"].as_array().unwrap() {
-        // Only a word that is new to the learner comes with its meaning.
-        assert!(w["parse"].is_null() && (w["new"] == true || (w["gloss"].is_null() && w["lemma"].is_null())));
+        // Only a word that is new to the learner comes with its meaning and its form.
+        assert!(w["new"] == true || (w["parse"].is_null() && w["gloss"].is_null() && w["lemma"].is_null()));
     }
     // Looking a word up shows that word only.
     let (_, v) = act(&s, r, Action::Gloss { word: 0 });
     let words = v["session"]["exercise"]["words"].as_array().unwrap();
-    assert!(words[0]["gloss"].is_string() && words[0]["parse"].is_null());
+    assert!(words[0]["gloss"].is_string() && words[0]["parse"].is_string(), "the meaning and the form come together");
     assert!(words.iter().skip(1).all(|w| w["gloss"].is_null() || w["new"] == true));
-    let (_, v) = act(&s, r, Action::Parse { word: 0 });
-    assert!(v["session"]["exercise"]["words"][0]["parse"].is_string());
-    // Without the model, an answer leads to self-rating, where everything is shown.
+    let (_, v) = act(&s, r, Action::Parse { word: 1 });
+    assert!(v["session"]["exercise"]["words"][1]["parse"].is_string());
+    // Without the model an answer cannot be checked: the learner is told, and nothing is shown.
     let (job, v) = act(&s, r, Action::Answer { text: "something".into() });
     assert!(job.is_none());
-    assert_eq!(phase(&v), "self_grade");
+    assert_eq!(phase(&v), "answering");
+    assert!(v["notice"].as_str().unwrap().contains("model"));
+    assert!(v["session"]["exercise"]["reference"].is_null());
+    // Once the tutor has checked it, everything is.
+    let (_, v) = answered(&s, r, 3, vec![]);
+    assert_eq!(phase(&v), "feedback");
     assert!(v["session"]["exercise"]["reference"].is_string());
     assert!(v["session"]["exercise"]["words"].as_array().unwrap().iter().all(|w| w["parse"].is_string()));
 }
 
 #[test]
-fn a_quick_session_runs_to_its_summary_and_counts_for_today() {
+fn a_session_runs_to_its_summary_and_counts_for_today() {
     let Some((s, r)) = placed(0.0) else { return };
-    Engine::new(&s, false).set_settings(&json!({"practice_goal": 3, "answer_mode": "quick"})).unwrap();
+    Engine::new(&s, false).set_settings(&json!({"practice_goal": 3})).unwrap();
     let (_, mut v) = act(&s, r, Action::Practise);
-    assert_eq!(v["answer_mode"], "quick");
     assert_eq!(v["session"]["target"], 3);
     for i in 0..3 {
         assert_eq!(phase(&v), "answering", "sentence {i}");
+        // Reading and rating oneself is for the placement check only.
         let (_, v2) = act(&s, r, Action::Reveal);
-        assert_eq!(phase(&v2), "self_grade");
-        let (_, v3) = act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+        assert_eq!(phase(&v2), "answering");
+        let (_, v3) = answered(&s, r, 4, vec![]);
         assert_eq!(phase(&v3), "feedback");
         assert!(v3["session"]["applied"]["after"].as_f64().unwrap() >= v3["session"]["applied"]["before"].as_f64().unwrap());
         v = act(&s, r, Action::Next).1;
@@ -244,10 +271,9 @@ fn looked_up_tapped_and_unsure_words_are_all_stored_for_review() {
     assert_eq!(v["session"]["exercise"]["words"][1]["unsure"], true);
     // Marking a word unsure does not reveal it.
     assert!(v["session"]["exercise"]["words"][1]["gloss"].is_null() || v["session"]["exercise"]["words"][1]["new"] == true);
-    let (_, v) = act(&s, r, Action::Reveal);
-    let lemma = |i: usize| v["session"]["exercise"]["words"][i]["lemma"].as_str().unwrap().to_string();
+    let lemma = |i: usize| lemma_at(&s, i);
     let (a, b, c) = (lemma(0), lemma(1), lemma(n - 1));
-    act(&s, r, Action::Rate { rating: 3, missed: vec![n - 1] });
+    answered(&s, r, 3, vec![n - 1]);
     let tracked: Vec<String> = s.tracked_words().into_iter().map(|w| w.lemma).collect();
     for l in [&a, &b, &c] {
         assert!(tracked.contains(l) || s.rare(l), "{l} should be stored");
@@ -282,10 +308,9 @@ fn a_due_word_is_guaranteed_a_sentence_in_review_and_moves_out_when_read() {
     let (_, v) = act(&s, r, Action::Review);
     assert_eq!(v["session"]["mode"], "review");
     assert_eq!(v["session"]["target"], 1);
-    let (_, v) = act(&s, r, Action::Reveal);
-    let lemmas: Vec<&str> = v["session"]["exercise"]["words"].as_array().unwrap().iter().map(|w| w["lemma"].as_str().unwrap()).collect();
-    assert!(lemmas.contains(&lemma.as_str()), "the review sentence contains the due word");
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    let lemmas: Vec<String> = State::load(&s).session.unwrap().ex.unwrap().words.into_iter().map(|w| w.lemma).collect();
+    assert!(lemmas.contains(&lemma), "the review sentence contains the due word");
+    answered(&s, r, 4, vec![]);
     let w = s.tracked_words().into_iter().find(|w| w.lemma == lemma).unwrap();
     assert!(w.due > paths::now() + DAY, "read correctly, so the next review is further off");
     assert_eq!(select::reviews_waiting(&s), 0);
@@ -322,8 +347,7 @@ fn review_intervals_grow_with_success_and_reset_on_a_miss() {
 fn missed_sentences_stay_in_review_instead_of_dropping_out() {
     let Some((s, r)) = placed(0.0) else { return };
     act(&s, r, Action::Practise);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 1, missed: vec![] });
+    answered(&s, r, 1, vec![]);
     assert_eq!(s.scalar("SELECT count(*) FROM review WHERE user_id=?1", vec![]), 1);
     // Bring it due and get it right several times: it is rescheduled, never removed.
     for _ in 0..4 {
@@ -331,8 +355,7 @@ fn missed_sentences_stay_in_review_instead_of_dropping_out() {
         s.ux("UPDATE review SET due = ?2, last_ts = ?2 - ivl * 86400 WHERE user_id=?1", vals![paths::now() - 1]).unwrap();
         let (_, v) = act(&s, r, Action::Review);
         assert_eq!(v["session"]["mode"], "review");
-        act(&s, r, Action::Reveal);
-        act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+        answered(&s, r, 4, vec![]);
         act(&s, r, Action::Close);
     }
     let rows = s.uq("SELECT ivl, reps FROM review WHERE user_id=?1", vec![]);
@@ -409,13 +432,15 @@ fn a_cancelled_or_failed_grading_never_records_a_wrong_result() {
     let v = complete(&s, r, Done::Graded { seq, res: Ok(grade(0, &ex.skills, false)) });
     assert_eq!(phase(&v), "answering");
     assert_eq!(s.counted_attempts(), 0);
-    // A failure falls back to self-rating, with the reason shown.
+    // A failure records nothing: the reason is shown and the answer is kept to send again.
     let (job, _) = act_ai(&s, r, Action::Answer { text: "an answer".into() });
     let Some(Job::Grade { seq, .. }) = job else { panic!() };
     let v = complete(&s, r, Done::Graded { seq, res: Err("The Claude API is unavailable (529).".into()) });
-    assert_eq!(phase(&v), "self_grade");
-    assert!(v["session"]["error"].as_str().unwrap().contains("rate this one yourself"));
-    let (_, v) = act_ai(&s, r, Action::Rate { rating: 3, missed: vec![] });
+    assert_eq!(phase(&v), "answering");
+    assert!(v["session"]["error"].as_str().unwrap().contains("send it again"));
+    assert_eq!(v["session"]["answer"], "an answer");
+    assert_eq!(s.counted_attempts(), 0);
+    let (_, v) = answered(&s, r, 3, vec![]);
     assert_eq!(phase(&v), "feedback");
     assert_eq!(s.counted_attempts(), 1);
 }
@@ -426,8 +451,7 @@ fn a_good_answer_can_be_followed_by_a_check_whose_answer_is_hidden() {
     let mut asked = false;
     act(&s, r, Action::Practise);
     for _ in 0..6 {
-        act(&s, r, Action::Reveal);
-        act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+        answered(&s, r, 4, vec![]);
         let (_, v) = act(&s, r, Action::Next);
         if phase(&v) != "probe" {
             continue;
@@ -475,7 +499,7 @@ fn a_drill_shows_its_card_first_and_a_contrast_asks_which_before_translating() {
     assert!(v["session"]["exercise"].is_null());
     let (_, v) = act(&s, r, Action::CardContinue);
     assert_eq!(phase(&v), "answering");
-    let (_, v) = act(&s, r, Action::Reveal);
+    let (_, v) = answered(&s, r, 4, vec![]);
     assert!(v["session"]["exercise"]["skills"].as_array().unwrap().iter().any(|k| k.as_str().unwrap().contains("Ablative absolute")));
     act(&s, r, Action::Close);
 
@@ -530,8 +554,7 @@ fn reading_a_passage_keeps_the_place_and_schedules_it_to_be_read_again() {
     // every word opens freely and the English is there, and nothing more is stored.
     let tracked = s.lemmas_tracked();
     for _ in 0..2 {
-        act(&s, r, Action::Reveal);
-        act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+        answered(&s, r, 4, vec![]);
         act(&s, r, Action::Next);
     }
     let v = Engine::new(&s, false).view(&State::load(&s));
@@ -638,9 +661,8 @@ fn composing_starts_a_labelled_session_and_reports_failure_plainly() {
     assert_eq!(v["session"]["mode"], "compose");
     assert!(v["session"]["label"].as_str().unwrap().contains("not Scripture"));
     assert_eq!(v["session"]["exercise"]["source"], "g");
-    let (_, _) = act(&s, r, Action::Reveal);
     let level = s.ability().unwrap();
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     assert_eq!(s.ability().unwrap(), level, "composed sentences do not move the level");
 }
 
@@ -674,15 +696,13 @@ fn sources_and_focus_lists_are_validated() {
 #[test]
 fn settings_are_clamped_and_progress_reports_the_week() {
     let Some((s, r)) = placed(0.0) else { return };
-    Engine::new(&s, false).set_settings(&json!({"session_length": 500, "passage_length": 1, "answer_mode": "nonsense"})).unwrap();
+    Engine::new(&s, false).set_settings(&json!({"session_length": 500, "passage_length": 1})).unwrap();
     let st = Engine::new(&s, false).settings();
     assert_eq!(st["session_length"], 30);
     assert_eq!(st["passage_length"], 3);
-    assert_eq!(st["answer_mode"], "typed");
     act(&s, r, Action::Practise);
-    let (_, v) = act(&s, r, Action::Reveal);
-    let first = v["session"]["exercise"]["words"][0]["lemma"].as_str().unwrap().to_string();
-    act(&s, r, Action::Rate { rating: 4, missed: vec![0] });
+    let first = lemma_at(&s, 0);
+    answered(&s, r, 4, vec![0]);
     let p = Engine::new(&s, false).progress();
     assert_eq!(p["attempts"], 1);
     assert_eq!(p["week"]["sentences"], 1);
@@ -715,8 +735,7 @@ fn the_learners_clock_decides_what_counts_as_today() {
     // An attempt made now is today's on any clock.
     s.tz_offset = Some(-7 * 3600);
     act(&s, r, Action::Practise);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     assert_eq!(s.done_today("adaptive"), 1);
 }
 
@@ -740,8 +759,7 @@ fn two_learners_in_one_database_never_see_each_others_data() {
     b.set_ability(6.0).unwrap();
     act(&a, 0.0, Action::Practise);
     act(&a, 0.0, Action::Gloss { word: 0 });
-    act(&a, 0.0, Action::Reveal);
-    act(&a, 0.0, Action::Rate { rating: 1, missed: vec![] });
+    answered(&a, 0.0, 1, vec![]);
     assert_eq!(a.counted_attempts(), 1);
     assert_eq!(b.counted_attempts(), 0);
     assert_eq!(b.lemmas_tracked(), 0);
@@ -812,6 +830,8 @@ fn user_db() -> PathBuf {
 fn dev_app() -> Option<axum::Router> {
     let mut app = App::new(corpus()?, Backend::Sqlite(user_db()), None, Auth::Dev);
     app.probe_rate = Some(0.0);
+    // Answers are checked by the stand-in for the model.
+    app.grade_stub = true;
     Some(server::router(Arc::new(app), vec!["https://lingua.example".into()]))
 }
 
@@ -842,21 +862,19 @@ async fn the_api_runs_a_whole_session_over_http() {
     let (st, v, _) = call(&app, "GET", "/api/health", None, None).await;
     assert_eq!((st, v["ok"].clone()), (StatusCode::OK, json!(true)));
     let (_, v, _) = call(&app, "GET", "/api/config", None, None).await;
-    assert_eq!(v, json!({"auth": "dev", "ai": false}));
+    assert_eq!(v, json!({"auth": "dev", "ai": true}));
     let (_, v, _) = call(&app, "GET", "/api/today", None, None).await;
     assert_eq!((v["level"].clone(), v["cefr"]["band"].clone()), (json!(8.0), json!("A1")), "a new learner starts at the bottom");
-    let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "practice_goal": 3, "answer_mode": "quick", "explain_new": false}))).await;
+    let (st, v, _) = call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "practice_goal": 3, "explain_new": false}))).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["practice_goal"], 3);
-    assert_eq!(v["answer_mode"], "quick");
 
     let (st, mut v, _) = call(&app, "POST", "/api/action", None, Some(json!({"type": "practise"}))).await;
     assert_eq!(st, StatusCode::OK);
     for _ in 0..3 {
         assert_eq!(phase(&v), "answering");
         call(&app, "POST", "/api/action", None, Some(json!({"type": "gloss", "word": 0}))).await;
-        call(&app, "POST", "/api/action", None, Some(json!({"type": "reveal"}))).await;
-        let (_, f, _) = call(&app, "POST", "/api/action", None, Some(json!({"type": "rate", "rating": 3}))).await;
+        let (_, f, _) = call(&app, "POST", "/api/action", None, Some(json!({"type": "answer", "text": "an answer"}))).await;
         assert_eq!(phase(&f), "feedback");
         v = call(&app, "POST", "/api/action", None, Some(json!({"type": "next"}))).await.1;
     }
@@ -1118,13 +1136,12 @@ fn the_tutor_gives_hints_not_answers_while_a_sentence_is_being_translated() {
     assert_eq!(tutor::suggestions(&s, &st)[0], "Give me a hint without the answer");
 
     // Once answered, the tutor sees what they wrote and may explain in full.
-    act(&s, r, Action::Answer { text: "my rendering".into() });
-    act(&s, r, Action::Rate { rating: 2, missed: vec![] });
+    answered(&s, r, 2, vec![]);
     let st = State::load(&s);
     let p = tutor::prepare(&s, &st, "why does it mean that?");
     let e = evidence(&p);
     assert!(!e.contains("STILL WORKING"));
-    assert!(e.contains("They translated passage 1 as: \"my rendering\"."));
+    assert!(e.contains("They translated passage 1 as: \"an answer\"."));
     assert_eq!(p.sources[0].translation.as_deref(), Some(ex.reference.as_str()));
     assert_eq!(tutor::suggestions(&s, &st)[0], "Explain the grammar of this sentence");
     // The record shows the word they stumbled on, if any, and their attempts.
@@ -1303,7 +1320,7 @@ async fn the_tutor_api_answers_streams_and_takes_feedback() {
 // ---------------------------------------------------------------- scoring
 
 #[test]
-fn a_self_rated_miss_blames_the_likeliest_skills_not_every_skill_equally() {
+fn a_miss_with_no_named_cause_blames_the_likeliest_skills_not_every_skill_equally() {
     let Some((s, _)) = placed(0.0) else { return };
     // The learner is reliably good at the genitive and has a poor record on the subjunctive.
     for _ in 0..8 {
@@ -1332,7 +1349,7 @@ fn a_self_rated_miss_blames_the_likeliest_skills_not_every_skill_equally() {
     assert!(skills.iter().all(|k| (ok(&hit, k) - 0.5).abs() < 1e-9 && bad(&hit, k) == 0.0));
     assert!(learner::attribute(&s, &[], 0.0, false).is_empty());
 
-    // One self-rated miss does not knock a strong skill down, and it is not logged against
+    // One such miss does not knock a strong skill down, and it is not logged against
     // it as a repeated error; the weak skill's miss is logged.
     let before = s.skill_states()["case.gen"];
     for (k, c, w) in &miss {
@@ -1347,27 +1364,13 @@ fn a_self_rated_miss_blames_the_likeliest_skills_not_every_skill_equally() {
 }
 
 #[test]
-fn a_self_rating_moves_the_level_less_than_a_graded_answer_and_skills_get_a_score() {
+fn a_right_answer_moves_the_level_and_skills_get_a_score() {
     let Some((graded, r)) = placed(0.0) else { return };
-    let Some((rated, _)) = placed(0.0) else { return };
-    // The same sentence, fully right, once graded by the tutor and once self-rated.
     act_ai(&graded, r, Action::Practise);
     let (job, _) = act_ai(&graded, r, Action::Answer { text: "an answer".into() });
     let Some(Job::Grade { seq, ex, .. }) = job else { panic!() };
     complete(&graded, r, Done::Graded { seq, res: Ok(grade(100, &ex.skills, false)) });
-    let up_graded = graded.ability().unwrap() - 20.0;
-
-    let mut st = State::default();
-    let mut e = Engine::new(&rated, false);
-    e.explain_new = false;
-    e.act(&mut st, Action::Practise).unwrap();
-    st.session.as_mut().unwrap().ex = Some((*ex).clone());
-    st.save(&rated).unwrap();
-    act(&rated, r, Action::Reveal);
-    act(&rated, r, Action::Rate { rating: 4, missed: vec![] });
-    let up_rated = rated.ability().unwrap() - 20.0;
-    assert!(up_graded > 0.0 && up_rated > 0.0);
-    assert!((up_rated / up_graded - 0.6).abs() < 0.02, "self-rating counts for 0.6 of a graded answer: {up_rated} vs {up_graded}");
+    assert!(graded.ability().unwrap() > 20.0);
 
     // Skills carry a 0-100 score once there is evidence, and none before.
     let v = Engine::new(&graded, false).progress();
@@ -1455,8 +1458,7 @@ fn the_cefr_style_level_needs_level_vocabulary_and_grammar_together() {
 fn a_second_try_and_a_skip_say_nothing_new_but_looked_up_words_are_kept() {
     let Some((s, r)) = placed(0.0) else { return };
     act(&s, r, Action::Practise);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 1, missed: vec![] });
+    answered(&s, r, 1, vec![]);
     let skills_before: Vec<(String, f64, f64)> = {
         let mut v: Vec<_> = s.skill_states().into_iter().map(|(k, st)| (k, st.ok, st.bad)).collect();
         v.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1468,8 +1470,7 @@ fn a_second_try_and_a_skip_say_nothing_new_but_looked_up_words_are_kept() {
     // Three tries at the same sentence after seeing the answer, each rated "Fully".
     for _ in 0..3 {
         act(&s, r, Action::Retry);
-        act(&s, r, Action::Reveal);
-        act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+        answered(&s, r, 4, vec![]);
     }
     let skills_after: Vec<(String, f64, f64)> = {
         let mut v: Vec<_> = s.skill_states().into_iter().map(|(k, st)| (k, st.ok, st.bad)).collect();
@@ -1507,17 +1508,14 @@ fn mostly_right_is_a_good_review_and_only_misses_and_hints_enter_the_queue() {
     let Some((s, r)) = placed(0.0) else { return };
     let queued = || s.scalar("SELECT count(*) FROM review WHERE user_id=?1", vec![]);
     act(&s, r, Action::Practise);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 3, missed: vec![] });
+    answered(&s, r, 3, vec![]);
     assert_eq!(queued(), 0, "'Mostly' without help does not queue the sentence");
     act(&s, r, Action::Next);
     act(&s, r, Action::Gloss { word: 0 });
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     assert_eq!(queued(), 1, "a sentence that needed a lookup does");
     act(&s, r, Action::Next);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 2, missed: vec![] });
+    answered(&s, r, 2, vec![]);
     assert_eq!(queued(), 2, "and so does a miss");
     // Something due later today already counts as due.
     s.ux("UPDATE review SET due = ?2 WHERE user_id=?1", vals![s.day_end() - 60]).unwrap();
@@ -1550,7 +1548,7 @@ fn practice_aims_for_about_four_in_five_and_never_serves_a_repeated_text() {
 fn a_lost_reply_does_not_leave_the_learner_stuck() {
     let Some((s, r)) = placed(0.0) else { return };
     let e = Engine::new(&s, true);
-    // Grading that never comes back falls to self-rating once it has waited long enough.
+    // Grading that never comes back gives the sentence back, answer kept, once it has waited long enough.
     act_ai(&s, r, Action::Practise);
     act_ai(&s, r, Action::Answer { text: "an answer".into() });
     let mut st = State::load(&s);
@@ -1559,7 +1557,8 @@ fn a_lost_reply_does_not_leave_the_learner_stuck() {
     st.session.as_mut().unwrap().waiting_since -= 301;
     e.expire(&mut st);
     let sess = st.session.as_ref().unwrap();
-    assert_eq!(sess.phase, crate::engine::Phase::SelfGrade);
+    assert_eq!(sess.phase, crate::engine::Phase::Answering);
+    assert_eq!(sess.answer, "an answer");
     assert!(sess.error.as_deref().unwrap().contains("did not answer in time"));
     st.save(&s).unwrap();
     act(&s, r, Action::Close);
@@ -1594,14 +1593,13 @@ fn a_lost_reply_does_not_leave_the_learner_stuck() {
 }
 
 #[test]
-fn a_correction_after_a_self_rated_miss_is_compared_by_eye() {
+fn a_correction_after_a_miss_is_checked_against_the_tutors_version() {
     let Some((s, r)) = placed(0.0) else { return };
     act(&s, r, Action::Practise);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 1, missed: vec![] });
+    answered(&s, r, 1, vec![]);
     let (_, v) = act(&s, r, Action::Next);
     assert_eq!(phase(&v), "fix");
-    assert_eq!(v["session"]["fix"]["judged"], false, "there is only a whole-verse reference to compare with");
+    assert_eq!(v["session"]["fix"]["whole"], true, "with no single error named, the whole sentence is done again");
     let (_, v) = act(&s, r, Action::Fix { text: "x".repeat(5000) });
     assert_eq!(v["session"]["fix"]["matched"], false);
     assert_eq!(v["session"]["fix"]["typed"].as_str().unwrap().len(), 2000, "long input is cut to the limit");
@@ -1610,14 +1608,13 @@ fn a_correction_after_a_self_rated_miss_is_compared_by_eye() {
 #[tokio::test]
 async fn many_requests_at_once_for_one_learner_do_not_overlap() {
     let Some(app) = dev_app() else { return };
-    call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "answer_mode": "quick", "explain_new": false}))).await;
+    call(&app, "POST", "/api/settings", None, Some(json!({"level": 20.0, "explain_new": false}))).await;
     call(&app, "POST", "/api/action", None, Some(json!({"type": "practise"}))).await;
-    call(&app, "POST", "/api/action", None, Some(json!({"type": "reveal"}))).await;
-    // Twenty identical ratings sent together: exactly one is applied.
+    // Twenty identical answers sent together: exactly one is applied.
     let mut tasks = Vec::new();
     for _ in 0..20 {
         let app = app.clone();
-        tasks.push(tokio::spawn(async move { call(&app, "POST", "/api/action", None, Some(json!({"type": "rate", "rating": 4}))).await.0 }));
+        tasks.push(tokio::spawn(async move { call(&app, "POST", "/api/action", None, Some(json!({"type": "answer", "text": "an answer"}))).await.0 }));
     }
     for t in tasks {
         assert_eq!(t.await.unwrap(), StatusCode::OK);
@@ -1655,8 +1652,7 @@ fn skipping_and_wrong_passage_answers_both_count_for_something() {
     assert!(after < before && before - after < 1.5, "{before} -> {after}");
     assert_eq!(s.counted_attempts(), 0);
     // A full miss costs about four times as much.
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 1, missed: vec![] });
+    answered(&s, r, 1, vec![]);
     let miss = after - s.ability().unwrap();
     assert!(miss > 1.5 * (before - after), "a miss ({miss}) costs more than a skip ({})", before - after);
     act(&s, r, Action::Close);
@@ -1731,8 +1727,7 @@ fn reading_is_the_main_step_and_follows_a_path_from_the_easiest_book() {
     let (_, v) = act(&s, r, Action::PMark { sentences: vec![] });
     assert_eq!(v["session"]["label"], "From the passage: one to translate, as a check");
     assert_eq!(v["session"]["target"], 1);
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     act(&s, r, Action::Close);
 
     // The day's reading is two passages; the step is done after the second.
@@ -1817,7 +1812,7 @@ fn the_placement_check_climbs_or_falls_and_leaves_no_record_but_the_level() {
         hardest = hardest.max(d);
         assert_eq!(v["session"]["exercise"]["new_words"], 0, "nothing is flagged: the check is of the learner, not for them");
         act(&s, 0.0, Action::Reveal);
-        v = act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] }).1;
+        v = act(&s, 0.0, Action::Rate { rating: 4 }).1;
     }
     assert_eq!(phase(&v), "summary");
     assert_eq!(v["session"]["summary"]["placed"], true);
@@ -1838,7 +1833,7 @@ fn the_placement_check_climbs_or_falls_and_leaves_no_record_but_the_level() {
             act(&s, 0.0, Action::GiveUp);
         } else {
             act(&s, 0.0, Action::Reveal);
-            act(&s, 0.0, Action::Rate { rating: 1, missed: vec![] });
+            act(&s, 0.0, Action::Rate { rating: 1 });
         }
     }
     assert_eq!(s.ability(), Some(crate::engine::PLACEMENTS[0].2));
@@ -1848,7 +1843,7 @@ fn the_placement_check_climbs_or_falls_and_leaves_no_record_but_the_level() {
     s.set_ability(20.0).unwrap();
     act(&s, 0.0, Action::Placement);
     act(&s, 0.0, Action::Reveal);
-    act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] });
+    act(&s, 0.0, Action::Rate { rating: 4 });
     let (_, v) = act(&s, 0.0, Action::End);
     assert!(v["session"].is_null());
     assert_eq!(s.ability(), Some(20.0));
@@ -1869,6 +1864,7 @@ fn writing_latin_keeps_the_latin_back_and_does_not_move_the_reading_level() {
     let full = s.load(Source::Vulgate, id).unwrap();
     assert_eq!(full.reference, prompt);
     assert!(full.words.len() <= 9 && prompt.split(' ').count() <= full.words.len() * 2 + 3, "{prompt} / {}", full.text);
+    assert!(!prompt.contains(':'), "the English asks for nothing the Latin leaves out: {prompt}");
 
     // Looking words up is not on offer; a list of the dictionary forms is.
     let (_, v) = act(&s, r, Action::Gloss { word: 0 });
@@ -1881,13 +1877,10 @@ fn writing_latin_keeps_the_latin_back_and_does_not_move_the_reading_level() {
     sorted.sort_by_key(|l| l.to_lowercase());
     assert_eq!(lemmas, sorted, "alphabetical, so the order gives nothing away");
 
-    // With no model the learner compares their Latin with the Vulgate's and rates it.
-    let (job, v) = act(&s, r, Action::Answer { text: "nescio".into() });
-    assert!(job.is_none());
-    assert_eq!(phase(&v), "self_grade");
-    assert_eq!(v["session"]["exercise"]["words"].as_array().unwrap().len(), full.words.len());
-    let (_, v) = act(&s, r, Action::Rate { rating: 2, missed: vec![] });
+    // The Latin stays back until the tutor has checked the answer.
+    let (_, v) = answered(&s, r, 2, vec![]);
     assert_eq!(phase(&v), "feedback");
+    assert_eq!(v["session"]["exercise"]["words"].as_array().unwrap().len(), full.words.len());
     assert_eq!(v["session"]["has_fixes"], false, "there is no English to correct");
     assert_eq!(s.ability(), Some(20.0), "the reading level is left alone");
     assert_eq!(s.counted_attempts(), 0);
@@ -1902,7 +1895,7 @@ fn writing_latin_keeps_the_latin_back_and_does_not_move_the_reading_level() {
         let text = s.load(Source::Vulgate, id).unwrap().text;
         let (job, v) = act_ai(&s, r, Action::Answer { text: format!("{}.", text.to_uppercase().replace('U', "V")) });
         assert!(job.is_none());
-        assert_eq!((phase(&v), v["session"]["self_score"].clone()), ("feedback", json!(1.0)));
+        assert_eq!((phase(&v), v["session"]["grade"]["score"].clone()), ("feedback", json!(100)));
         act(&s, r, Action::Next);
     }
 
@@ -1949,8 +1942,7 @@ fn any_step_of_the_plan_can_be_started_and_messages_point_somewhere() {
     Engine::new(&s, false).set_scope(vec![]).unwrap();
     act(&s, r, Action::Practise);
     act(&s, r, Action::Gloss { word: 0 });
-    act(&s, r, Action::Reveal);
-    let (_, v) = act(&s, r, Action::Rate { rating: 1, missed: vec![] });
+    let (_, v) = answered(&s, r, 1, vec![]);
     assert_eq!(v["due"], 0, "what was missed today comes back tomorrow");
     s.ux("UPDATE lemma_state SET due = 0 WHERE user_id=?1", vals![]).unwrap();
     s.ux("UPDATE review SET due = 0 WHERE user_id=?1", vals![]).unwrap();
@@ -2040,8 +2032,7 @@ fn progress_shows_the_weeks_the_reading_done_and_what_comes_next() {
     act(&s, r, Action::Read { book_id: None });
     act(&s, r, Action::PProceed);
     act(&s, r, Action::PMark { sentences: vec![] });
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     let p = Engine::new(&s, false).progress();
     assert_eq!(p["weeks"][11], json!({"sentences": 1, "passages": 1}));
     assert_eq!((p["reading"]["passages"].clone(), p["reading"]["sentences"].clone()), (json!(1), json!(1)));
@@ -2116,8 +2107,7 @@ fn a_reminder_goes_out_once_at_the_chosen_hour_and_only_when_something_is_waitin
     let s = open("", tz).unwrap();
     s.set_ability(20.0).unwrap();
     act(&s, 0.0, Action::Practise);
-    act(&s, 0.0, Action::Reveal);
-    act(&s, 0.0, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, 0.0, 4, vec![]);
     let mut again = Reminder::load(&s);
     again.sent = 0;
     assert!(remind::compose(&s, &again, "https://lingua.example").is_none(), "they have worked today");
@@ -2229,8 +2219,7 @@ fn a_parse_stores_nothing_and_new_words_are_glossed_before_a_passage() {
     assert_eq!(w["glossed"], false);
     let looked_up = s.tracked_words().into_iter().map(|w| w.lemma).collect::<Vec<_>>();
     let given = v["session"]["exercise"]["given"].as_array().unwrap().iter().map(|g| g["lemma"].as_str().unwrap().to_string()).filter(|l| !s.rare(l) && !looked_up.contains(l)).count() as i64;
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     assert_eq!(s.lemmas_tracked(), 1 + given, "the word looked up in the passage, and new words that came with their meanings");
     let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 AND mode='adaptive' ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
     assert!((score - 0.95).abs() < 1e-9, "{score}");
@@ -2319,13 +2308,11 @@ fn a_new_construction_is_explained_once_and_sentences_bring_one_at_a_time() {
             let title = v["session"]["card"]["title"].as_str().unwrap().to_string();
             v = go(Action::CardContinue);
             assert_eq!(phase(&v), "answering");
-            go(Action::Reveal);
-            let open = go(Action::Rate { rating: 4, missed: vec![] });
+            let open = answered(&s, 0.0, 4, vec![]).1;
             assert!(open["session"]["exercise"]["skills"].as_array().unwrap().iter().any(|k| *k == title), "{title} is in the sentence");
         } else {
             assert_eq!(phase(&v), "answering");
-            go(Action::Reveal);
-            go(Action::Rate { rating: 4, missed: vec![] });
+            answered(&s, 0.0, 4, vec![]);
         }
         v = go(Action::Next);
     }
@@ -2363,9 +2350,13 @@ fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_me
     assert_eq!(unit.words.len() as i64, ids.iter().map(|i| s.corpus.query_row("SELECT n_tokens FROM sentences WHERE id=?1", [i], |r| r.get::<_, i64>(0)).unwrap()).sum::<i64>());
     assert!(unit.after.is_empty());
     assert!(!unit.before.iter().any(|b| b == "Domine iam fetet"), "what is joined is not also shown around it");
-    // A sentence long enough to stand alone is left alone, and so is one read in its place.
-    let (alone, ids) = s.load_unit(id("John 11:39", 0)).unwrap();
-    assert_eq!((alone.text.as_str(), ids.len()), ("dicit ei Martha soror eius qui mortuus fuerat", 1));
+    // A sentence that only says who is speaking is set with what was said, and then it is
+    // a whole thought; by itself it is not. One read in its place is left as it is.
+    let (said, ids) = s.load_unit(id("John 11:39", 0)).unwrap();
+    assert_eq!((said.text.as_str(), ids.len()), ("dicit ei Martha soror eius qui mortuus fuerat Domine iam fetet", 2));
+    assert!(said.stands());
+    let tag = s.load(Source::Vulgate, id("John 11:39", 0)).unwrap();
+    assert!(tag.opens_speech() && !tag.stands(), "{}", tag.text);
     assert_eq!(s.load(Source::Vulgate, id("John 11:39", 2)).unwrap().text, "quadriduanus enim est");
     // Nothing joined is ever out of all proportion.
     for sid in s.corpus.prepare("SELECT id FROM sentences WHERE n_tokens < 6 ORDER BY random() LIMIT 200").unwrap().query_map([], |r| r.get::<_, i64>(0)).unwrap().flatten() {
@@ -2395,6 +2386,14 @@ fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_me
         let (unit, ids) = s.load_unit(sid).unwrap();
         assert!(unit.words.len() >= 5 || ids.len() > 1 || !unit.before.is_empty() || !unit.after.is_empty(), "{}", unit.text);
     }
+    // And what it sets is a whole thought, for a beginner as for anyone: not the words that
+    // introduce a speech, and not a clause cut off at its conjunction.
+    for level in [learner::START_LEVEL, 20.0, 50.0] {
+        s.set_ability(level).unwrap();
+        let whole = (0..40).filter(|_| s.load_unit(crate::select::pick_adaptive(&s, &[]).unwrap()).unwrap().0.stands()).count();
+        assert!(whole >= 38, "at level {level}, only {whole} of 40 sentences were whole thoughts");
+    }
+    s.set_ability(20.0).unwrap();
 
     // A word met once in the whole text is never put into review; an ordinary new one is.
     assert!(s.rare("quadriduanus") && !s.rare("lapis") && !s.rare("Martha"));
@@ -2416,8 +2415,7 @@ fn a_slight_sentence_is_set_with_its_neighbours_and_new_words_come_with_their_me
         act(&s, r, Action::Close);
     }
     let lemma = found.expect("a sentence with a new word");
-    act(&s, r, Action::Reveal);
-    act(&s, r, Action::Rate { rating: 4, missed: vec![] });
+    answered(&s, r, 4, vec![]);
     let score = s.uq("SELECT score FROM attempts WHERE user_id=?1 ORDER BY id DESC LIMIT 1", vals![])[0].f(0);
     assert!((score - 1.0).abs() < 1e-9, "a meaning that was given costs nothing: {score}");
     assert!(s.tracked(&lemma), "and the word is stored for review");

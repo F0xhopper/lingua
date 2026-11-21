@@ -56,7 +56,7 @@ export function Passage({ p }: { p: PassageView }) {
           <ul>
             <li>Read the passage through for its meaning. Do not translate it word by word.</li>
             <li>Words that are probably new to you are listed above the passage with their meanings.</li>
-            <li>Tap any other word for its <b>Meaning</b> or its <b>Parse</b>. Both are free here. Asking for a meaning stores the word for review; asking for a parse does not.</li>
+            <li>Tap any other word and <b>Look up</b> shows its meaning and its form. It is free here, and the word comes back for review.</li>
             <li>{p.reread ? "This passage is one you have read before: there are no questions this time." : p.free ? "You are reading on: there are no questions, and the next passage follows this one for as long as you like." : "Afterwards you answer a few questions in English, or mark what you did not follow, and translate only those sentences. Then you read the passage once more, with its English to hand."}</li>
           </ul>
         </Guide>
@@ -103,7 +103,6 @@ export function Passage({ p }: { p: PassageView }) {
                 busy={working}
                 given={reading}
                 onGloss={reading ? (wi) => act({ type: "p_gloss", pos: s.words[wi].pos! }) : undefined}
-                onParse={reading ? (wi) => act({ type: "p_parse", pos: s.words[wi].pos! }) : undefined}
               />
               {s.reference && (!again || english) && <p className="mt-1 text-[13px] text-muted">{s.reference}</p>}
             </div>
@@ -115,7 +114,7 @@ export function Passage({ p }: { p: PassageView }) {
         {p.phase === "reading" && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="max-w-[52ch] text-[13.5px] text-muted">
-              {p.free ? "Reading on: no questions. Carry on for as long as you like, and leave when you have had enough." : "Read for meaning; do not translate. Tap a word for its meaning, which stores it for review, or for its parse, which does not."}
+              {p.free ? "Reading on: no questions. Carry on for as long as you like, and leave when you have had enough." : "Read for meaning; do not translate. Tap a word to look it up: that stores it for review."}
               {p.lookups > 0 && ` ${plural(p.lookups, "word")} stored so far.`}
             </p>
             {p.waiting ? (

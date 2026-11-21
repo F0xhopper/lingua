@@ -75,7 +75,7 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
     await expect(page.getByText("Translate the part in dark ink")).toBeVisible();
     await grey.first().click();
     await expect(page.getByText("Not part of what you translate")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Meaning" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
     await grey.first().click();
     await expect(page.getByText("Not part of what you translate")).toHaveCount(0);
   }
@@ -84,27 +84,25 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   await expect(page.getByText("Douay-Rheims")).toHaveCount(0);
   // A word that is new comes with its meaning already; any other is closed until asked for.
   const closed = page.locator(`${MAIN}:not([data-given="true"])`);
+  // Looking a word up gives its meaning and its form together.
   await closed.first().click();
-  await page.getByRole("button", { name: "Meaning" }).click();
+  await page.getByRole("button", { name: "Look up" }).click();
   await expect(page.locator(".inset").getByText("—")).toBeVisible();
   await expect(closed.first()).toHaveAttribute("data-glossed", "true");
-  await page.getByRole("button", { name: "Parse" }).click();
-  await expect(page.getByRole("button", { name: "Parse" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
   if ((await closed.count()) > 1) {
     await closed.nth(1).click();
     await page.getByRole("button", { name: "Not sure" }).click();
     await expect(closed.nth(1)).toHaveAttribute("data-unsure", "true");
   }
 
-  // With no model on the server, a typed answer is compared with the reference and self-rated.
+  // The answer is checked by the tutor: there is nothing to rate oneself.
   await page.getByLabel("Your translation").fill("my attempt at it");
   await page.getByLabel("Your translation").press("Enter");
-  await expect(page.getByText("Douay-Rheims")).toBeVisible();
+  await expect(page.getByText("A canned grade.")).toBeVisible();
+  await expect(page.getByText("Understood")).toBeVisible();
   await expect(page.getByText("my attempt at it")).toBeVisible();
-  await page.getByRole("button", { name: /Mostly/ }).click();
-
-  await expect(page.getByText("You said: mostly")).toBeVisible();
-  await expect(page.getByText("Self-rated")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Fully|Mostly|Lost/ })).toHaveCount(0);
   await page.getByRole("button", { name: "Every word" }).click();
   await expect(page.getByRole("button", { name: "Hide the words" })).toBeVisible();
 
@@ -112,8 +110,7 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByText("Second try · not counted")).toBeVisible();
   await page.getByLabel("Your translation").fill("again");
-  await page.getByRole("button", { name: "Compare" }).click();
-  await page.getByRole("button", { name: /Fully/ }).click();
+  await page.getByRole("button", { name: "Check" }).click();
   await page.getByRole("button", { name: /Continue|Correct it/ }).click();
 
   // Either a quick check or the next sentence; finish early from wherever that is.
@@ -136,33 +133,38 @@ test("a new learner starts at A1, then does a typed sentence from look-up to fee
   await expect(rows).toHaveCount(before - 1);
 });
 
-test("quick mode: read, reveal, mark a word and rate, through to the end of a session", async ({ page }) => {
-  await fresh(page, { ...placed, practice_goal: 3, answer_mode: "quick" });
+test("a session: each answer is checked, a miss is corrected, through to the summary", async ({ page }) => {
+  await fresh(page, { ...placed, practice_goal: 3 });
   await practise(page);
+  const box = page.getByLabel("Your translation");
   for (let i = 0; i < 3; i++) {
-    await expect(page.getByRole("button", { name: "Show the translation" })).toBeVisible();
-    await page.getByRole("button", { name: "Show the translation" }).click();
-    await expect(page.getByText("How well did you read it?")).toBeVisible();
+    await expect(box).toBeVisible();
+    // The stand-in for the model gives the score written in the answer.
+    await box.fill(i === 0 ? "a poor attempt 40" : "a good attempt 95");
+    await box.press("Enter");
+    await expect(page.getByText("A canned grade.")).toBeVisible();
     if (i === 0) {
-      await page.locator(MAIN).first().click();
-      await expect(page.getByText("1 word marked.")).toBeVisible();
+      // A miss names the Latin that went wrong, and that part is translated once more.
+      await expect(page.getByText("Partly understood")).toBeVisible();
+      await page.getByRole("button", { name: "Correct it" }).click();
+      await expect(page.getByText("Translate just this part again:")).toBeVisible();
+      await page.getByLabel("Your correction").fill("the right words");
+      await page.getByLabel("Your correction").press("Enter");
+      await expect(page.getByText("That is it.")).toBeVisible();
     }
-    await page.getByRole("button", { name: /Fully/ }).click();
-    await expect(page.getByText("You said: fully")).toBeVisible();
     await page.getByRole("button", { name: "Continue" }).click();
-    // A quick check may follow a good answer.
+    // A quick check may follow a good answer, but never after the last sentence.
     const check = page.getByText("A quick check");
-    const next = page.getByRole("button", { name: "Show the translation" });
     const done = page.getByRole("heading", { name: "Session complete" });
-    await expect(check.or(next).or(done).first()).toBeVisible();
+    await expect(check.or(box).or(done).first()).toBeVisible();
     if (await check.isVisible()) {
+      expect(i).toBeLessThan(2);
       await page.locator(".card-body .grid button").first().click();
       await page.getByRole("button", { name: "Continue" }).click();
     }
   }
   await expect(page.getByRole("heading", { name: "Session complete" })).toBeVisible();
-  await expect(page.getByText("3 sentences, 100% on average.")).toBeVisible();
-  await expect(page.getByText("Stored for review")).toBeVisible();
+  await expect(page.getByText(/^3 sentences, \d+% on average\.$/)).toBeVisible();
 });
 
 test("reading: look a word up, mark what was not followed, and translate only that", async ({ page }) => {
@@ -176,14 +178,12 @@ test("reading: look a word up, mark what was not followed, and translate only th
   const sentences = page.locator("p.latin-sm");
   await expect(sentences).toHaveCount(4);
 
-  // A parse is given without storing the word; a meaning stores it.
+  // Looking a word up stores it.
   const closed = page.locator('p.latin-sm .word:not([data-given="true"])');
   await closed.nth(0).click();
-  await page.getByRole("button", { name: "Parse" }).click();
-  await expect(page.getByRole("button", { name: "Parse" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Meaning" })).toBeVisible();
   await expect(page.getByText(/stored so far/)).toHaveCount(0);
-  await page.getByRole("button", { name: "Meaning" }).click();
+  await page.getByRole("button", { name: "Look up" }).click();
+  await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
   await expect(page.getByText("1 word stored so far.")).toBeVisible();
 
   await page.getByRole("button", { name: "I have read it" }).click();
@@ -202,7 +202,7 @@ test("reading: look a word up, mark what was not followed, and translate only th
   await expect(english).toHaveCount(4);
   await sentences.nth(2).locator(".word").first().click();
   await expect(page.locator(".inset").getByText("—")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Meaning" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
   await page.getByRole("button", { name: "Done" }).click();
   await expect(page.getByText("Passage read. Your place is kept.")).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
@@ -233,9 +233,12 @@ test("drills: a card first, then which-is-it before translating; focus and word 
   await expect(page.getByText(/Right: |Not this time: /)).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
 
-  // Focus and avoid are preferences, kept apart from the things that start a session.
+  // Focus and avoid are preferences, kept with the settings and apart from what starts a session.
   await open(page, "Practise");
-  await expect(page.getByRole("heading", { name: "What practice leans towards" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Focus on Dative" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Choose what it leans towards" }).click();
+  await expect(page).toHaveURL(/\/settings#focus$/);
+  await expect(page.getByText("What practice leans towards")).toBeVisible();
   const dative = page.locator("div").filter({ has: page.getByRole("button", { name: "Focus on Dative" }) }).last();
   await dative.getByRole("button", { name: "Focus on Dative" }).click();
   await expect(dative.getByRole("button", { name: "Focus on Dative" })).toHaveAttribute("aria-pressed", "true");
@@ -278,13 +281,10 @@ test("the forms warm-up, progress and settings", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Skills" })).toBeVisible();
 
   await open(page, "Settings");
-  await page.getByRole("radio", { name: "Quick" }).click();
-  await expect(page.getByText("Read, reveal, and rate yourself.")).toBeVisible();
   await page.getByRole("radiogroup", { name: "Sentences to translate each day" }).getByRole("radio", { name: "15" }).click();
   await page.getByRole("button", { name: "Luke" }).click();
   await expect(page.getByText("Practice and drills draw from: Luke.")).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("radio", { name: "Quick" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("radiogroup", { name: "Sentences to translate each day" }).getByRole("radio", { name: "15" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("button", { name: "Luke" })).toHaveAttribute("aria-pressed", "true");
 
@@ -293,7 +293,7 @@ test("the forms warm-up, progress and settings", async ({ page }) => {
   await expect(page.getByRole("list").getByText("Translate 15 sentences")).toBeVisible();
   await practise(page);
   await expect(page.getByText(/Luke \d+:\d+/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Show the translation" })).toBeVisible();
+  await expect(page.getByLabel("Your translation")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
 
   // Starting again asks first, then goes back to A1 and keeps the history.
@@ -419,10 +419,10 @@ test("the tutor: asked from anywhere, answers as it writes, cites passages you c
 });
 
 test("starting something else part-way through a session asks first", async ({ page }) => {
-  await fresh(page, { ...placed, answer_mode: "quick" });
+  await fresh(page, placed);
   await practise(page);
-  await page.getByRole("button", { name: "Show the translation" }).click();
-  await page.getByRole("button", { name: /Fully/ }).click();
+  await page.getByLabel("Your translation").fill("an answer");
+  await page.getByLabel("Your translation").press("Enter");
   await page.getByRole("button", { name: "Continue" }).click();
 
   // One sentence is done: going to Drill and starting the warm-up would end the session.
@@ -694,7 +694,7 @@ test("a newcomer with some Latin takes the placement check, and it sets where th
 });
 
 test("practise is one place: each way is explained, review shows what is due, and any step of the plan can be started", async ({ page }) => {
-  await fresh(page, { ...placed, answer_mode: "quick" });
+  await fresh(page, placed);
   await page.goto("/");
   await open(page, "Practise");
   await expect(page.getByRole("heading", { name: "Practise", level: 1 })).toBeVisible();
@@ -712,9 +712,9 @@ test("practise is one place: each way is explained, review shows what is due, an
   await expect(page).toHaveURL(/\/session$/);
   await expect(page.getByText("1 / 5")).toBeVisible();
   // Miss it, so that something is due.
-  await page.getByRole("button", { name: "Show the translation" }).click();
-  await page.locator(MAIN).nth(1).click();
-  await page.getByRole("button", { name: /Lost/ }).click();
+  await page.getByLabel("Your translation").fill("no idea 5");
+  await page.getByLabel("Your translation").press("Enter");
+  await expect(page.getByText("Partly understood")).toBeVisible();
   await page.getByRole("button", { name: "End", exact: true }).click();
   await page.getByRole("link", { name: "Back to today" }).click();
   await expect(page.getByRole("button", { name: "Nothing is due for review" })).toBeDisabled();
@@ -722,6 +722,8 @@ test("practise is one place: each way is explained, review shows what is due, an
   // A message that says where to go has a button that goes there.
   await page.request.post("/api/scope", { data: { items: [{ book_id: 25, from: 1, to: 1 }] } });
   await open(page, "Practise");
+  // The drills are behind one picker: pairs first, then a tab for each kind of skill.
+  await page.getByRole("tab", { name: "Constructions" }).click();
   const sparse = page.locator(".row").filter({ has: page.getByRole("button", { name: "Drill Ablative absolute" }) });
   if (await sparse.getByRole("button", { name: "Drill Ablative absolute" }).isEnabled()) {
     await sparse.getByRole("button", { name: "Drill Ablative absolute" }).click();
@@ -746,9 +748,8 @@ test("writing Latin: the Latin is held back, the words can be asked for, and it 
   // Now the Vulgate's own words are shown to compare with.
   await expect(page.getByText("The Vulgate has")).toBeVisible();
   await expect(page.locator(MAIN).first()).toBeVisible();
-  await expect(page.getByText("How close was your Latin?")).toBeVisible();
-  await page.getByRole("button", { name: /Partly/ }).click();
-  await expect(page.getByText("You said: partly")).toBeVisible();
+  await expect(page.getByText("Good Latin")).toBeVisible();
+  await expect(page.getByText("How close was your Latin?")).toHaveCount(0);
   await page.getByRole("button", { name: "Continue" }).click();
   await page.getByRole("button", { name: "End", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Session complete" })).toBeVisible();
@@ -793,6 +794,7 @@ test("grammar: tables of forms, long marks on request, and each construction wit
   await page.getByRole("button", { name: "End", exact: true }).click();
   // Practise links each skill to its place here.
   await page.goto("/practise");
+  await page.getByRole("tab", { name: "Constructions" }).click();
   await page.getByRole("link", { name: "Explain Ablative absolute" }).click();
   await expect(page).toHaveURL(/\/grammar#syn\.abl_absolute$/);
   await expect(page.locator("article", { hasText: "Ablative absolute" }).first()).toBeInViewport();
@@ -837,7 +839,7 @@ test("new words are glossed before a passage, reading on has no questions, and a
   const given = page.locator('p.latin-sm .word[data-given="true"]').first();
   await given.click();
   await expect(page.locator(".inset").getByText("—").last()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Meaning" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Look up" })).toHaveCount(0);
 
   // The tall first letter is part of its word, so the word's highlight is as tall as the letter.
   const first = page.locator("p.latin-sm.versal .word").first();

@@ -238,6 +238,9 @@ pub struct App {
     /// For tests only: the tutor "answers" every question with this text, streamed word by
     /// word, without calling a model. Set with `LINGUA_TUTOR_STUB`.
     pub tutor_stub: Option<String>,
+    /// For tests only: answers are "graded" without calling a model. The score is the first
+    /// number in the answer, or 90. Set with `LINGUA_GRADE_STUB`.
+    pub grade_stub: bool,
     /// How reminders are sent; `None` when no mail service is configured.
     pub mailer: Option<crate::remind::Mailer>,
     /// What a caller must present to have the reminders sent (`REMINDER_SECRET`).
@@ -248,7 +251,7 @@ pub struct App {
 
 impl App {
     pub fn new(corpus: PathBuf, backend: Backend, ai: Option<Ai>, auth: Auth) -> App {
-        App { corpus, backend, ai, auth, dev_user: LOCAL_USER.into(), locks: Mutex::new(HashMap::new()), recent: Mutex::new(HashMap::new()), daily_calls: 100, per_minute: 20, probe_rate: None, tutor_stub: None, mailer: None, reminder_secret: None, site: "http://localhost:3000".into() }
+        App { corpus, backend, ai, auth, dev_user: LOCAL_USER.into(), locks: Mutex::new(HashMap::new()), recent: Mutex::new(HashMap::new()), daily_calls: 100, per_minute: 20, probe_rate: None, tutor_stub: None, grade_stub: false, mailer: None, reminder_secret: None, site: "http://localhost:3000".into() }
     }
 
     fn lock_for(&self, user: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -263,6 +266,11 @@ impl App {
         let mut store = Store::with_db(&self.corpus, db, ctx_user)?;
         store.tz_offset = tz;
         Ok(store)
+    }
+
+    /// Whether answers can be checked: by the model, or by the stand-in the tests use.
+    fn model_on(&self) -> bool {
+        self.ai.is_some() || self.grade_stub
     }
 
     fn tutor_on(&self) -> bool {
@@ -297,7 +305,7 @@ async fn with_tutor<T: Send + 'static>(
     let out = tokio::task::spawn_blocking(move || -> Result<T> {
         let _guard = guard;
         let store = app.store(&user, tz)?;
-        let mut engine = Engine::new(&store, app.ai.is_some());
+        let mut engine = Engine::new(&store, app.model_on());
         if let Some(r) = app.probe_rate {
             engine.probe_rate = r;
         }
@@ -326,8 +334,16 @@ async fn with_tutor<T: Send + 'static>(
 /// own task, so it finishes and is saved even if the request that started it goes away.
 fn finish_job(app: Arc<App>, user: String, tz: Option<i64>, job: Job) -> tokio::task::JoinHandle<Api<Value>> {
     tokio::spawn(async move {
-        let Some(ai) = app.ai.clone() else { return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "The tutor's model is not configured.")) };
-        let done: Done = match tokio::task::spawn_blocking(move || job.run(&ai)).await {
+        let ai = app.ai.clone();
+        if ai.is_none() && !app.grade_stub {
+            return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "The tutor's model is not configured."));
+        }
+        let done: Done = match tokio::task::spawn_blocking(move || match ai {
+            Some(ai) => job.run(&ai),
+            None => job.stub(),
+        })
+        .await
+        {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("error: a model job for user {user} failed to run: {e}");
@@ -349,7 +365,7 @@ async fn health() -> Json<Value> {
 }
 
 async fn config(State(app): State<Arc<App>>) -> Json<Value> {
-    Json(json!({"auth": if matches!(app.auth, Auth::Dev) { "dev" } else { "supabase" }, "ai": app.ai.is_some()}))
+    Json(json!({"auth": if matches!(app.auth, Auth::Dev) { "dev" } else { "supabase" }, "ai": app.model_on()}))
 }
 
 async fn me(ctx: Ctx) -> Json<Value> {
@@ -387,7 +403,7 @@ async fn action(State(app): State<Arc<App>>, ctx: Ctx, Json(action): Json<Action
     .await?;
     if let Some(fast) = refused {
         let message = if fast {
-            "Today's allowance of tutor requests is used up. You can still rate yourself, and it resets tomorrow."
+            "Today's allowance of tutor requests is used up. It resets tomorrow; reading on needs none."
         } else {
             "That is a lot of requests in one minute. Wait a moment and try again."
         };
@@ -875,7 +891,8 @@ pub fn serve(port: Option<u16>, dev: bool) -> Result<()> {
     if let Some(m) = env("LINGUA_TUTOR_MODEL") {
         cfg.tutor_model = m;
     }
-    // LINGUA_NO_AI turns the model off (self-rating only), which the end-to-end tests rely on.
+    // LINGUA_NO_AI turns the model off. The end-to-end tests set it together with
+    // LINGUA_GRADE_STUB, which stands in for the model when an answer is checked.
     let ai = if env("LINGUA_NO_AI").is_some() { None } else { Ai::from_config(&cfg) };
     let corpus = env("LINGUA_CORPUS").map(PathBuf::from).unwrap_or_else(paths::corpus_db);
     if !corpus.exists() {
@@ -939,6 +956,12 @@ pub fn serve(port: Option<u16>, dev: bool) -> Result<()> {
         eprintln!("warning: a mail service is configured but REMINDER_SECRET is not set, so no reminders can be sent.");
     }
     app.tutor_stub = env("LINGUA_TUTOR_STUB");
+    app.grade_stub = env("LINGUA_GRADE_STUB").is_some() && app.ai.is_none();
+    if app.grade_stub {
+        eprintln!("warning: LINGUA_GRADE_STUB is set: answers are given a canned grade and no model is called. This is for tests.");
+        // The stand-in costs nothing, so a run of tests is not held to a learner's pace.
+        app.per_minute = usize::MAX;
+    }
     if app.tutor_stub.is_some() {
         eprintln!("warning: LINGUA_TUTOR_STUB is set: the tutor returns canned text and calls no model. This is for tests.");
     }
@@ -959,7 +982,7 @@ pub fn serve(port: Option<u16>, dev: bool) -> Result<()> {
             "lingua: listening on http://{host}:{port} ({}, {}, model: {})",
             if matches!(app.auth, Auth::Dev) { "no sign-in" } else { "Supabase sign-in" },
             if matches!(app.backend, Backend::Sqlite(_)) { "local SQLite" } else { "Postgres" },
-            model.as_deref().unwrap_or("none: self-rating only"),
+            model.as_deref().unwrap_or("none: answers cannot be checked"),
         );
         axum::serve(listener, router(app, origins))
             .with_graceful_shutdown(async {

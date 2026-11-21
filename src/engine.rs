@@ -69,10 +69,6 @@ pub struct Card {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FixItem {
-    /// False when there is only a whole-verse reference to compare with: the learner
-    /// compares by eye, and the tutor does not pronounce on it.
-    #[serde(default = "yes")]
-    pub judged: bool,
     pub tokens: Vec<usize>,
     pub latin: String,
     pub expected: String,
@@ -97,7 +93,6 @@ pub struct Session {
     pub retry: bool,
     pub gave_up: bool,
     pub grade: Option<Grade>,
-    pub self_score: Option<f64>,
     pub applied: Option<Applied>,
     pub answer: String,
     pub qa: Vec<(String, String)>,
@@ -188,10 +183,6 @@ impl Passage {
     }
 }
 
-fn yes() -> bool {
-    true
-}
-
 /// Everything saved between requests.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
@@ -273,7 +264,8 @@ pub enum Action {
     Seen { guide: String },
     Answer { text: String },
     Reveal,
-    Rate { rating: usize, #[serde(default)] missed: Vec<usize> },
+    /// In the placement check: how well a sentence was read, from 1 (lost) to 4 (fully).
+    Rate { rating: usize },
     GiveUp,
     Skip,
     CancelWait,
@@ -320,6 +312,43 @@ impl Job {
     /// Jobs the learner does not wait for: the reply is folded in when it arrives.
     pub fn background(&self) -> bool {
         matches!(self, Job::Questions { .. } | Job::Gloss { .. })
+    }
+
+    /// For tests: what a job comes to with no model. An answer is given the score written in
+    /// it (the first number, or 90), with one error to correct when that is under 80. The
+    /// rest fail as they do when the model cannot be reached.
+    pub fn stub(self) -> Done {
+        let canned = |ex: &Exercise, answer: &str| {
+            let digits: String = answer.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+            let score = digits.parse::<i64>().unwrap_or(90).clamp(0, 100);
+            let good = score >= 80;
+            Grade {
+                score,
+                verdict: if good { "correct" } else { "major_errors" }.into(),
+                skill_results: ex.skills.iter().map(|k| crate::ai::SkillResult { skill: k.clone(), result: if good { "correct" } else { "wrong" }.into() }).collect(),
+                errors: if good {
+                    Vec::new()
+                } else {
+                    let first = ex.words.first().map(|w| w.form.clone()).unwrap_or_default();
+                    vec![crate::ai::GradeError { token_indices: vec![0], latin: first, learner_wrote: String::new(), should_be: "the right words".into(), explanation: "A canned correction.".into(), kind: "vocabulary".into() }]
+                },
+                missed_lemmas: Vec::new(),
+                feedback: "A canned grade.".into(),
+                good_translation: "A canned translation.".into(),
+                from_memory_suspected: false,
+            }
+        };
+        let off = || "The model is not available on this server.".to_string();
+        match self {
+            Job::Grade { seq, ex, answer, .. } | Job::GradeLatin { seq, ex, answer } => Done::Graded { seq, res: Ok(canned(&ex, &answer)) },
+            Job::Ask { seq, .. } => Done::Answer { seq, res: Ok("A canned answer.".into()) },
+            // "offline" is what a passage is given when no questions are to be asked of it.
+            Job::Questions { seq, .. } => Done::Questions { seq, res: Err("offline".into()) },
+            Job::Check { seq, .. } => Done::Checked { seq, res: Err(off()) },
+            Job::Compose { seq, topic, .. } => Done::Composed { seq, topic, res: Err(off()) },
+            Job::Focus { .. } => Done::Focus { res: Err(off()) },
+            Job::Gloss { lemma, .. } => Done::Gloss { lemma, res: Err(off()) },
+        }
     }
 
     /// Run the job. This blocks on the network, so call it off the request thread.
@@ -398,8 +427,6 @@ pub struct Engine<'a> {
     pub passages_per_day: usize,
     /// Sentences to translate each day: the short accuracy check beside the reading.
     pub practice_goal: usize,
-    /// "typed" (write a translation) or "quick" (reveal and rate yourself).
-    pub answer_mode: String,
     /// Probability of a follow-up question after a good answer. Tests set this to 0 or 1.
     pub probe_rate: f64,
     /// Whether a construction is explained the first time a sentence brings it. On unless
@@ -430,7 +457,6 @@ impl<'a> Engine<'a> {
             passage_length: num("passage_length", 6, 3, 12),
             passages_per_day: num("passages_per_day", 2, 1, 6),
             practice_goal: num("practice_goal", 5, 3, 20),
-            answer_mode: store.pref("answer_mode").filter(|m| m == "quick").unwrap_or_else(|| "typed".into()),
             probe_rate: 0.4,
             explain_new: store.pref("explain_new").as_deref() != Some("off"),
         }
@@ -550,7 +576,6 @@ impl<'a> Engine<'a> {
             retry: false,
             gave_up: false,
             grade: None,
-            self_score: None,
             applied: None,
             answer: String::new(),
             qa: Vec::new(),
@@ -874,25 +899,33 @@ impl<'a> Engine<'a> {
             s.phase = Phase::SelfGrade;
             return None;
         }
+        s.error = None;
+        s.seq += 1;
+        s.phase = Phase::Grading;
+        s.waiting_since = paths::now();
+        let seq = s.seq;
         if s.mode == "write" && same_latin(&answer, &ex.text) {
-            // Word for word the Vulgate's own: nothing for anyone to judge.
+            // Word for word the Vulgate's own: nothing for the tutor to judge.
             s.note = Some((true, "The same words as the Vulgate.".into()));
-            s.phase = Phase::SelfGrade;
-            self.rate(st, 4, &[]);
+            let same = Grade {
+                score: 100,
+                verdict: "correct".into(),
+                skill_results: ex.skills.iter().map(|k| crate::ai::SkillResult { skill: k.clone(), result: "correct".into() }).collect(),
+                ..Grade::default()
+            };
+            self.on_graded(st, seq, Ok(same));
             return None;
         }
-        if self.ai_on {
-            s.seq += 1;
-            s.phase = Phase::Grading;
-            s.waiting_since = paths::now();
-            if s.mode == "write" {
-                return Some(Job::GradeLatin { seq: s.seq, ex: Box::new(ex), answer });
-            }
-            Some(Job::Grade { seq: s.seq, ex: Box::new(ex), answer, hints: Self::hint_lemmas(s) })
-        } else {
-            s.phase = Phase::SelfGrade;
-            None
+        if !self.ai_on {
+            // Every answer is checked by the tutor: without it there is nothing to do but say so.
+            s.phase = Phase::Answering;
+            st.notice = Some("Checking an answer needs the tutor's model, which is not configured on this server.".into());
+            return None;
         }
+        if s.mode == "write" {
+            return Some(Job::GradeLatin { seq, ex: Box::new(ex), answer });
+        }
+        Some(Job::Grade { seq, ex: Box::new(ex), answer, hints: Self::hint_lemmas(s) })
     }
 
     fn on_graded(&self, st: &mut State, seq: u64, res: Result<Grade, String>) {
@@ -902,9 +935,9 @@ impl<'a> Engine<'a> {
         }
         match res {
             Err(e) => {
-                // Fall back to self-rating so the attempt is not lost.
-                s.error = Some(format!("{e} You can rate this one yourself."));
-                s.phase = Phase::SelfGrade;
+                // Nothing is recorded: the answer is kept, to be sent again.
+                s.error = Some(format!("{e} Your answer is kept: send it again."));
+                s.phase = Phase::Answering;
             }
             Ok(g) => {
                 let Some(ex) = s.ex.clone() else { return };
@@ -942,32 +975,14 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn rate(&self, st: &mut State, rating: usize, missed_idx: &[usize]) {
+    /// The placement check is the one place where the learner says how a sentence went:
+    /// it is over in two minutes and leaves nothing behind but a level.
+    fn rate(&self, st: &mut State, rating: usize) {
         let Some(s) = st.session.as_mut() else { return };
-        if s.phase != Phase::SelfGrade || !(1..=4).contains(&rating) {
+        if s.phase != Phase::SelfGrade || s.mode != "placement" || !(1..=4).contains(&rating) {
             return;
         }
-        let Some(ex) = s.ex.clone() else { return };
-        let score = [0.1, 0.45, 0.75, 1.0][rating - 1];
-        if s.mode == "placement" {
-            return self.placement_step(st, rating, score);
-        }
-        let write = s.mode == "write";
-        let hints = Self::hint_lemmas(s);
-        let adj = if write { (score - if s.bank { 0.1 } else { 0.0 }).max(0.0) } else { (score - Self::help_penalty(s)).max(0.0) };
-        let mut missed = hints.clone();
-        let tapped: BTreeSet<usize> = missed_idx.iter().copied().chain(s.unsure.iter().copied()).collect();
-        for l in lemmas_at(Some(&ex), &tapped) {
-            if !missed.contains(&l) {
-                missed.push(l);
-            }
-        }
-        let skills_out = learner::attribute(self.store, &ex.skills, score, !missed.is_empty());
-        s.self_score = Some(score);
-        s.error = None;
-        let counted = !s.retry && !write && ex.source == Source::Vulgate;
-        let out = Outcome { score: adj, counted, skills: skills_out, missed, hints: hints.len(), evidence: 0.5, tag: s.tag.clone(), retry: s.retry };
-        self.finish_attempt(st, out, &format!("{{\"self\":{rating}}}"));
+        self.placement_step(st, rating, [0.1, 0.45, 0.75, 1.0][rating - 1]);
     }
 
     /// One sentence of the placement check has been rated: move up or down, and at the end
@@ -999,7 +1014,7 @@ impl<'a> Engine<'a> {
         if s.mode == "placement" {
             // Not being able to say anything is an answer: the sentence was too hard.
             s.phase = Phase::SelfGrade;
-            return self.rate(st, 1, &[]);
+            return self.rate(st, 1);
         }
         let Some(ex) = s.ex.clone() else { return };
         s.gave_up = true;
@@ -1054,7 +1069,7 @@ impl<'a> Engine<'a> {
             s.fixes.clear();
             s.fix_idx = 0;
             s.fixes_done = false;
-            let item = |tokens: Vec<usize>, latin: String, expected: String, whole: bool| FixItem { judged: true, tokens, latin, expected, whole, typed: None, matched: false };
+            let item = |tokens: Vec<usize>, latin: String, expected: String, whole: bool| FixItem { tokens, latin, expected, whole, typed: None, matched: false };
             match &s.grade {
                 // What is corrected is an English rendering, so there is nothing to redo
                 // after writing Latin: the corrected Latin is shown instead.
@@ -1067,11 +1082,6 @@ impl<'a> Engine<'a> {
                     if s.fixes.is_empty() && g.score < 60 && !g.good_translation.is_empty() {
                         s.fixes.push(item(Vec::new(), ex.text.clone(), g.good_translation.clone(), true));
                     }
-                }
-                None if out.score <= 0.45 && !ex.reference.is_empty() => {
-                    let mut fix = item(Vec::new(), ex.text.clone(), ex.reference.clone(), true);
-                    fix.judged = false;
-                    s.fixes.push(fix);
                 }
                 _ => {}
             }
@@ -1098,7 +1108,8 @@ impl<'a> Engine<'a> {
         let focus = self.store.focus();
         let Some(s) = st.session.as_mut() else { return };
         let good = s.scores.last().copied().unwrap_or(0.0) >= 0.7 && !s.retry && !s.gave_up;
-        if good && s.contrast.is_none() && s.mode != "write" && rand::thread_rng().gen::<f64>() < self.probe_rate {
+        // The last sentence ends the session: a check after it would come when the count says done.
+        if good && s.done < s.target && s.contrast.is_none() && s.mode != "write" && rand::thread_rng().gen::<f64>() < self.probe_rate {
             if let Some(p) = s.ex.as_ref().and_then(|ex| build_probe(ex, &states, &focus)) {
                 s.probe = Some(p);
                 s.phase = Phase::Probe;
@@ -1475,13 +1486,14 @@ impl<'a> Engine<'a> {
             Action::Answer { text } => return Ok(self.submit(st, &text)),
             Action::Reveal => {
                 if let Some(s) = st.session.as_mut() {
-                    if s.phase == Phase::Answering {
+                    // Only the placement check is read and rated; everything else is checked.
+                    if s.phase == Phase::Answering && s.mode == "placement" {
                         s.answer.clear();
                         s.phase = Phase::SelfGrade;
                     }
                 }
             }
-            Action::Rate { rating, missed } => self.rate(st, rating, &missed),
+            Action::Rate { rating } => self.rate(st, rating),
             Action::GiveUp => self.give_up(st),
             Action::Skip => {
                 if let Some(s) = st.session.as_mut().filter(|s| matches!(s.phase, Phase::Answering | Phase::Probe | Phase::Spot)) {
@@ -1561,7 +1573,7 @@ impl<'a> Engine<'a> {
                     return Ok(None);
                 }
                 if let Some(f) = s.fixes.get_mut(s.fix_idx) {
-                    f.matched = f.judged && close_enough(&typed, &f.expected);
+                    f.matched = close_enough(&typed, &f.expected);
                     f.typed = Some(typed);
                 }
                 s.phase = Phase::FixDone;
@@ -1679,12 +1691,16 @@ impl<'a> Engine<'a> {
     pub fn expire(&self, st: &mut State) {
         let now = paths::now();
         if let Some(s) = st.session.as_mut() {
+            // A sentence left waiting to be self-rated, from before every answer was checked.
+            if s.phase == Phase::SelfGrade && s.mode != "placement" {
+                s.phase = Phase::Answering;
+            }
             if now - s.waiting_since > WAIT_LIMIT {
                 match s.phase {
                     Phase::Grading => {
                         s.seq += 1;
-                        s.error = Some("The tutor did not answer in time. You can rate this one yourself.".into());
-                        s.phase = Phase::SelfGrade;
+                        s.error = Some("The tutor did not answer in time. Your answer is kept: send it again.".into());
+                        s.phase = Phase::Answering;
                     }
                     Phase::AskWaiting => {
                         s.seq += 1;
@@ -1814,7 +1830,6 @@ impl<'a> Engine<'a> {
             "notice_link": link_json(st.notice.as_deref()),
             "composing": st.composing,
             "ai": self.ai_on,
-            "answer_mode": self.answer_mode,
             // How much is waiting for review, for the count beside Practise.
             "due": select::reviews_waiting(self.store),
             "seen": self.seen(),
@@ -1842,7 +1857,8 @@ impl<'a> Engine<'a> {
                 .filter(|_| !write || open)
                 .map(|(i, w)| {
                     let g = open || s.glossed.contains(&i) || given.contains(&w.lemma);
-                    let p = open || s.parsed.contains(&i);
+                    // Looking a word up shows what it means and what form it is, together.
+                    let p = g || s.parsed.contains(&i);
                     json!({
                         "form": w.form,
                         "glue": w.glue,
@@ -1904,7 +1920,7 @@ impl<'a> Engine<'a> {
         let fix = s.fixes.get(s.fix_idx).filter(|_| matches!(s.phase, Phase::Fix | Phase::FixDone)).map(|f| {
             json!({
                 "index": s.fix_idx, "count": s.fixes.len(), "tokens": f.tokens, "latin": f.latin, "whole": f.whole,
-                "typed": f.typed, "matched": f.matched, "judged": f.judged, "expected": f.typed.as_ref().map(|_| f.expected.clone()),
+                "typed": f.typed, "matched": f.matched, "expected": f.typed.as_ref().map(|_| f.expected.clone()),
             })
         });
         let summary = (s.phase == Phase::Summary).then(|| {
@@ -1933,7 +1949,6 @@ impl<'a> Engine<'a> {
             "note": s.note.as_ref().map(|n| json!({"right": n.0, "text": n.1})),
             "answer": s.answer,
             "grade": s.grade.as_ref().filter(|_| !matches!(s.phase, Phase::Answering | Phase::Grading)),
-            "self_score": s.self_score,
             "applied": s.applied,
             "qa": s.qa.iter().map(|(q, a)| json!({"q": q, "a": a})).collect::<Vec<_>>(),
             "fix": fix,
@@ -1967,7 +1982,9 @@ impl<'a> Engine<'a> {
                         // On the last read-through every word opens freely.
                         // A word glossed before the reading opens freely too.
                         let given = p.pre.contains(&w.lemma);
-                        let (g, pr) = (again || given || p.glossed.contains(&pos), again || p.parsed.contains(&pos));
+                        let g = again || given || p.glossed.contains(&pos);
+                        // Looking a word up shows what it means and what form it is, together.
+                        let pr = g || p.parsed.contains(&pos);
                         let v = json!({
                             "pos": pos, "form": w.form, "glue": w.glue, "after": w.after, "glossed": p.glossed.contains(&pos), "new": given,
                             "gloss": g.then(|| w.gloss.clone()), "lemma": g.then(|| w.lemma.clone()), "long": g.then(|| w.long.clone()),
@@ -2356,7 +2373,7 @@ impl<'a> Engine<'a> {
 
     pub fn settings(&self) -> Value {
         json!({
-            "session_length": self.session_length, "passage_length": self.passage_length, "answer_mode": self.answer_mode,
+            "session_length": self.session_length, "passage_length": self.passage_length,
             "passages_per_day": self.passages_per_day, "practice_goal": self.practice_goal, "explain_new": self.explain_new,
             "level": self.ability(), "level_label": learner::level_label(self.ability()), "ai": self.ai_on,
             "cefr": learner::cefr(self.store),
@@ -2405,9 +2422,6 @@ impl<'a> Engine<'a> {
         }
         if let Some(on) = v["explain_new"].as_bool() {
             self.store.set_pref("explain_new", if on { "on" } else { "off" })?;
-        }
-        if let Some(m) = v["answer_mode"].as_str() {
-            self.store.set_pref("answer_mode", if m == "quick" { "quick" } else { "typed" })?;
         }
         if let Some(l) = v["level"].as_f64() {
             // Placement: only the offered starting points are accepted.
@@ -2525,7 +2539,6 @@ fn reset_for_exercise(s: &mut Session, retry: bool) {
     s.retry = retry;
     s.gave_up = false;
     s.grade = None;
-    s.self_score = None;
     s.applied = None;
     s.answer.clear();
     s.qa.clear();

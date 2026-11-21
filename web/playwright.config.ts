@@ -4,8 +4,8 @@ import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * End-to-end tests. They start the Rust API in local mode (no sign-in, no model, a
- * throwaway database) and a production build of this app, and drive a real browser.
+ * End-to-end tests. They start the Rust API in local mode (no sign-in, a stand-in for the
+ * model, a throwaway database) and a production build of this app, and drive a real browser.
  * The corpus must have been built once with `lingua build-corpus`.
  */
 const API_PORT = 8797;
@@ -40,6 +40,8 @@ export default defineConfig({
         LINGUA_DATA: data,
         LINGUA_CORPUS: corpus,
         LINGUA_NO_AI: "1",
+        // Answers are checked by a stand-in: the score is the first number in the answer, or 90.
+        LINGUA_GRADE_STUB: "1",
         // The tutor answers with this canned text (streamed), so its whole interface can be tested without a model.
         LINGUA_TUTOR_STUB: "It is a noun and a participle, both in the ablative, standing apart from the main clause [1]. Compare [9].",
       },

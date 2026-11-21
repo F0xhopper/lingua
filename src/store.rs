@@ -209,6 +209,10 @@ pub struct Store {
     pub user: String,
     /// Seconds east of UTC of the learner's clock, when it is not this machine's.
     pub tz_offset: Option<i64>,
+    /// Put in front of every key in the cache of questions. Empty in use, where the cache
+    /// is shared by every learner; the tests set it, so that one test's questions are not
+    /// found by another running against the same database.
+    pub cache_scope: String,
     lemmas: RefCell<Option<Vec<LemmaInfo>>>,
     known: RefCell<Option<HashSet<String>>>,
     glosses: RefCell<Option<HashMap<String, String>>>,
@@ -237,7 +241,7 @@ impl Store {
         }
         let conn = Connection::open_with_flags(corpus, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .context("opening the corpus")?;
-        Ok(Store { corpus: conn, db, user: user.to_string(), tz_offset: None, lemmas: RefCell::new(None), known: RefCell::new(None), glosses: RefCell::new(None), duplicates: RefCell::new(None), longs: RefCell::new(None), failed: std::cell::Cell::new(false) })
+        Ok(Store { corpus: conn, db, user: user.to_string(), tz_offset: None, cache_scope: String::new(), lemmas: RefCell::new(None), known: RefCell::new(None), glosses: RefCell::new(None), duplicates: RefCell::new(None), longs: RefCell::new(None), failed: std::cell::Cell::new(false) })
     }
 
     // ---- plumbing ----
@@ -570,12 +574,12 @@ impl Store {
 
     /// The questions written for a passage, if any reader has had them before.
     pub fn cached_questions(&self, key: &str) -> Option<String> {
-        self.db.query("SELECT questions FROM question_cache WHERE key=?1", &vals![key]).ok()?.first().and_then(|r| r.opt_s(0))
+        self.db.query("SELECT questions FROM question_cache WHERE key=?1", &vals![format!("{}{key}", self.cache_scope)]).ok()?.first().and_then(|r| r.opt_s(0))
     }
 
     /// Questions written by the model are shared by every learner who reads the passage.
     pub fn cache_questions(&self, key: &str, questions: &str) -> Result<()> {
-        self.db.exec("INSERT INTO question_cache(key, questions) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET questions=excluded.questions", &vals![key, questions])?;
+        self.db.exec("INSERT INTO question_cache(key, questions) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET questions=excluded.questions", &vals![format!("{}{key}", self.cache_scope), questions])?;
         Ok(())
     }
 

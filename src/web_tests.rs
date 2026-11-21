@@ -64,7 +64,10 @@ fn store() -> Option<Store> {
             let user = uuid::Uuid::new_v4().to_string();
             let pg = db::Pg::new(pool).unwrap();
             pg.exec("INSERT INTO auth.users(id) VALUES(?1)", &[db::Val::User(user.clone())]).unwrap();
-            Store::with_db(&corpus, Box::new(pg), &user).unwrap()
+            let mut s = Store::with_db(&corpus, Box::new(pg), &user).unwrap();
+            // Every test shares this database: each keeps its own questions.
+            s.cache_scope = format!("{user}:");
+            s
         }
         None => Store::with_db(&corpus, Box::new(Sqlite::open(Path::new(":memory:")).unwrap()), LOCAL_USER).unwrap(),
     })
@@ -720,7 +723,7 @@ fn reading_a_passage_moves_the_level_and_credits_every_sentence_followed() {
     assert!(s.ability().unwrap() <= before, "an easy passage read well says nothing about a level far above it");
 
     // The questions were kept, for whoever reads those passages next: they do not wait.
-    assert!(s.db.query("SELECT questions FROM question_cache", &[]).unwrap().len() >= 3);
+    assert!(s.db.query("SELECT questions FROM question_cache WHERE key LIKE ?1", &vals![format!("{}%", s.cache_scope)]).unwrap().len() >= 3);
     s.clear_bookmark(book).unwrap();
     s.set_ability(20.0).unwrap();
     let (job, v) = act_ai(&s, r, Action::Read { book_id: Some(book) });

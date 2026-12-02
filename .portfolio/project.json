@@ -1,7 +1,7 @@
 {
   "title": "lingua",
   "year": "2026",
-  "order": 55,
+  "order": 70,
   "summary": "a daily latin reading tutor built on the vulgate new testament. you read or translate a passage, it works out what you understood and what to show you next, and the words you missed come back in fresh sentences on a spaced schedule.",
   "outcome": "10,700 sentences of the vulgate, graded as you read",
   "stack": ["rust", "axum", "next.js", "supabase", "sqlite", "claude api"],

@@ -21,6 +21,7 @@ const GROUPS: { title: string; keys: { keys: string[]; then?: string[]; does: st
       { keys: ["G"], then: ["D"], does: "Practise: translate, review and drill" },
       { keys: ["G"], then: ["W"], does: "Words" },
       { keys: ["G"], then: ["G"], does: "Grammar" },
+      { keys: ["G"], then: ["A"], does: "Tutor: ask, on a page of its own" },
       { keys: ["G"], then: ["P"], does: "Progress" },
       { keys: ["G"], then: ["S"], does: "Settings" },
     ],

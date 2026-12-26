@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Home, Library, LogOut, Moon, MoreHorizontal, PenLine, Search, Settings, Sun, X } from "lucide-react";
-import { Owl } from "@/components/ornaments";
+import { BarChart3, BookOpen, Bookmark, ChevronLeft, ChevronRight, Home, Library, LogOut, MessagesSquare, Moon, MoreHorizontal, PenLine, Search, Settings, Sun, X } from "lucide-react";
+import { TutorMark } from "@/components/ornaments";
 import { Palette } from "@/components/palette";
 import { Shortcuts } from "@/components/shortcuts";
 import { Tutor } from "@/components/tutor";
@@ -30,6 +30,7 @@ const NAV: Item[] = [
   { label: "Practise", href: "/practise", data: "/skills", icon: PenLine, tone: TONE.practise },
   { label: "Words", href: "/words", data: "/words", icon: Bookmark, tone: TONE.words },
   { label: "Grammar", href: "/grammar", data: "/grammar", icon: Library, tone: TONE.drill },
+  { label: "Tutor", href: "/tutor", data: "/tutor", icon: MessagesSquare },
   { label: "Progress", href: "/progress", data: "/progress", icon: BarChart3, foot: true },
   { label: "Settings", href: "/settings", data: "/settings", icon: Settings, foot: true },
 ];
@@ -38,7 +39,7 @@ const NAV: Item[] = [
 const TABS = ["Today", "Read", "Practise", "Words"];
 
 /** The second key of "G then …": where each letter goes. */
-const GO: Record<string, string> = { t: "/", r: "/read", d: "/practise", w: "/words", g: "/grammar", p: "/progress", s: "/settings" };
+const GO: Record<string, string> = { t: "/", r: "/read", d: "/practise", w: "/words", g: "/grammar", a: "/tutor", p: "/progress", s: "/settings" };
 
 function Frame({ children }: { children: ReactNode }) {
   const path = usePathname();
@@ -154,6 +155,9 @@ function Frame({ children }: { children: ReactNode }) {
   const inSession = Boolean((view?.session && view.session.phase !== "summary") || (view?.passage && view.passage.phase !== "done"));
   // What is waiting for review is shown beside Practise, where reviewing is done.
   const due = view?.due ?? 0;
+  // The tutor has a page of its own: there, the column beside the page stays shut.
+  const onTutorPage = path === "/tutor";
+  const beside = tutor && !onTutorPage;
   const signOut = async () => {
     await supabase()?.auth.signOut();
     reloadTo("/login");
@@ -213,7 +217,7 @@ function Frame({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="window" data-tutor={tutor ? "open" : "closed"}>
+    <div className="window" data-tutor={beside ? "open" : "closed"}>
       <aside className="rail">
         <nav className="flex flex-col gap-1" aria-label="Study">
           {NAV.filter((n) => !n.foot).map((n) => entry(n, "nav"))}
@@ -243,10 +247,13 @@ function Frame({ children }: { children: ReactNode }) {
         <header className="topbar">
           <div className="ml-auto flex items-center gap-1">
             {/* The mark is a circle set the same distance from the top, bottom and left of the pill. */}
-            <button ref={tutorButton} className="btn btn-sm mr-1 !pl-1 max-sm:!pr-1" onClick={() => (tutor ? closeTutor() : setTutor(true))} aria-label="Ask the Latin tutor" aria-pressed={tutor}>
-              <Owl size={26} round mood={tutor ? "glad" : "calm"} />
-              <span className="hidden sm:inline">Ask tutor</span>
-            </button>
+            {/* On the tutor's own page there is nothing to open beside it. */}
+            {!onTutorPage && (
+              <button ref={tutorButton} className="btn btn-sm mr-1 !pl-1 max-sm:!pr-1" onClick={() => (tutor ? closeTutor() : setTutor(true))} aria-label="Ask the Latin tutor" aria-pressed={tutor}>
+                <TutorMark size={26} round />
+                <span className="hidden sm:inline">Ask tutor</span>
+              </button>
+            )}
             <button className="btn btn-icon btn-quiet" onClick={() => setPalette(true)} aria-label="Search and commands" title="Search (⌘K)">
               <Search size={18} strokeWidth={1.9} />
             </button>
@@ -277,7 +284,7 @@ function Frame({ children }: { children: ReactNode }) {
         {help && <Shortcuts onClose={() => setHelp(false)} />}
 
         {/* On a wide screen, the edge between the page and the tutor opens and closes the tutor. */}
-        <div className="edge">
+        <div className="edge" hidden={onTutorPage}>
           <button onClick={() => (tutor ? closeTutor() : setTutor(true))} aria-label={tutor ? "Hide the tutor column" : "Show the tutor column"} title={tutor ? "Hide the tutor (T)" : "Show the tutor (T)"}>
             {tutor ? <ChevronRight size={14} strokeWidth={2.4} /> : <ChevronLeft size={14} strokeWidth={2.4} />}
           </button>
@@ -309,7 +316,7 @@ function Frame({ children }: { children: ReactNode }) {
           </div>
         )}
       </div>
-      {tutor && <Tutor onClose={closeTutor} draft={draft} />}
+      {beside && <Tutor onClose={closeTutor} draft={draft} />}
     </div>
   );
 }

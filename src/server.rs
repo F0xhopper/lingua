@@ -600,10 +600,13 @@ async fn tutor(State(app): State<Arc<App>>, ctx: Ctx) -> Api<Json<Value>> {
 #[derive(Deserialize)]
 struct QuestionBody {
     question: String,
+    /// True when it is asked from the tutor's own page, where a fuller answer is wanted.
+    #[serde(default)]
+    page: bool,
 }
 
 /// Check a question can be asked and gather its evidence, with the learner's data at hand.
-async fn tutor_prepare(app: &Arc<App>, ctx: &Ctx, question: &str) -> Api<crate::tutor::Prepared> {
+async fn tutor_prepare(app: &Arc<App>, ctx: &Ctx, question: &str, at_length: bool) -> Api<crate::tutor::Prepared> {
     if question.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Ask a question first."));
     }
@@ -614,7 +617,7 @@ async fn tutor_prepare(app: &Arc<App>, ctx: &Ctx, question: &str) -> Api<crate::
         return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "That is a lot of questions in one minute. Wait a moment and try again."));
     }
     let (q, limit) = (question.to_string(), app.daily_calls);
-    let prepared = with_tutor(app, &ctx.user.id, ctx.tz, move |e, st| Ok(e.store.spend(limit).then(|| crate::tutor::prepare(e.store, st, &q)))).await?;
+    let prepared = with_tutor(app, &ctx.user.id, ctx.tz, move |e, st| Ok(e.store.spend(limit).then(|| crate::tutor::prepare(e.store, st, &q, at_length)))).await?;
     prepared.ok_or_else(|| ApiError::new(StatusCode::TOO_MANY_REQUESTS, "Today's allowance of tutor requests is used up. It resets tomorrow."))
 }
 
@@ -649,7 +652,7 @@ async fn tutor_record(app: &Arc<App>, user: &str, tz: Option<i64>, question: Str
 /// Ask the tutor and wait for the whole answer.
 async fn tutor_ask(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<QuestionBody>) -> Api<Json<Value>> {
     let question = b.question.trim().to_string();
-    let prepared = tutor_prepare(&app, &ctx, &question).await?;
+    let prepared = tutor_prepare(&app, &ctx, &question, b.page).await?;
     let (app2, system, messages) = (app.clone(), prepared.system.clone(), prepared.messages.clone());
     let answer = tokio::task::spawn_blocking(move || tutor_answer(&app2, &system, &messages, |_| true)).await.map_err(|e| anyhow!("task failed: {e}"))?;
     match answer {
@@ -666,7 +669,7 @@ async fn tutor_ask(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<Question
 async fn tutor_stream(State(app): State<Arc<App>>, ctx: Ctx, Json(b): Json<QuestionBody>) -> Api<impl IntoResponse> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let question = b.question.trim().to_string();
-    let prepared = tutor_prepare(&app, &ctx, &question).await?;
+    let prepared = tutor_prepare(&app, &ctx, &question, b.page).await?;
     let (tx, rx) = tokio::sync::mpsc::channel::<Event>(64);
     let (user, tz) = (ctx.user.id.clone(), ctx.tz);
     // What the answer will be built from, said before the model starts writing.

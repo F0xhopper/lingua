@@ -100,7 +100,7 @@ The Fly.io app is defined in `fly.toml`: one small machine in London that stops 
 | Words | Every word you looked up, marked or got wrong, with when it is next due; drill any word |
 | Grammar | A reference: tables of forms (nouns, adjectives, pronouns, sum and the four conjugations), and every construction the tutor tracks, each with its explanation and an example from the text that can be drilled |
 | Progress | Level and what a reader at it can do, words read, look-ups per hundred words, the last twelve weeks, chapters and books read, the next milestones, and the state of each skill |
-| Tutor | Noctua, an owl: a Latin specialist you can ask from any screen. It sees the sentence you are on and your record, answers from numbered treebank passages you can open, and gives only hints while you are still translating |
+| Tutor | A Latin specialist you can ask from any screen, in a column beside the text, or sit down with on a page of its own, where its answers are fuller. It sees the sentence you are on and your record, answers from numbered treebank passages you can open, fetches any verse you name ("John 3:16"), keeps what it last cited in front of it for a follow-up, and gives only hints while you are still translating |
 | Settings | Typed or quick answers, explanations of new constructions, session length, how the Latin is set (typeface, size, punctuation, long vowels on dictionary forms, reading aloud), a daily reminder, sources (books and chapters), the placement check, erase progress |
 
 Any step of today's plan can be started from its row, and a message that tells you to go somewhere has a button that goes there.

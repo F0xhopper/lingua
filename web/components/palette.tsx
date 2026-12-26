@@ -32,6 +32,7 @@ const FIXED: Item[] = [
   { group: "Go to", label: "Read", hint: "Books and your place in them", href: "/read" },
   { group: "Go to", label: "Practise", hint: "Translate, review, drill and write", href: "/practise", words: "drill skills pairs generate compose" },
   { group: "Go to", label: "Words", hint: "Everything in review", href: "/words", words: "vocabulary" },
+  { group: "Go to", label: "Tutor", hint: "A longer conversation, on a page of its own", href: "/tutor", words: "ask question chat talk explain" },
   { group: "Go to", label: "Grammar", hint: "Tables of forms, and every construction explained", href: "/grammar", words: "reference paradigm declension conjugation table" },
   { group: "Go to", label: "Progress", hint: "Level, milestones and skills", href: "/progress", words: "stats" },
   { group: "Go to", label: "Settings", hint: "Answer mode, reading, reminders, sources, account", href: "/settings", words: "preferences font size text punctuation macrons audio reminder focus avoid" },

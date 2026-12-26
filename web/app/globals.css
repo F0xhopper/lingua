@@ -1080,6 +1080,33 @@ a.row:hover {
 
 /* ---------- the tutor ---------- */
 
+/* The tutor's own page: the conversation down the page, and the box to ask in kept in reach
+   at the foot of it however long the conversation has grown. */
+.tutor-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 760px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 12px 28px 0;
+}
+.tutor-talk {
+  flex: 1;
+  padding: 20px 0 28px;
+}
+.tutor-ask {
+  position: sticky;
+  bottom: 0;
+  padding: 12px 0 16px;
+  background: linear-gradient(to bottom, transparent, var(--bg) 14px);
+}
+@media (max-width: 860px) {
+  .tutor-page {
+    padding: 8px 16px 0;
+  }
+}
+
 /* On a wide screen the tutor is a third column beside the text, never over it. */
 .tutor-panel {
   display: flex;

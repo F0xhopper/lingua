@@ -4,7 +4,7 @@ import { useState } from "react";
 import { ArrowRight, Check, Minus, X } from "lucide-react";
 import { Guide } from "@/components/guide";
 import { Latin } from "@/components/latin";
-import { Owl, Pilcrow } from "@/components/ornaments";
+import { Pilcrow } from "@/components/ornaments";
 import { Card, CountUp, Working } from "@/components/ui";
 import { percent, plural, toNext } from "@/lib/format";
 import { useEnter } from "@/lib/hooks";
@@ -117,7 +117,7 @@ export function Passage({ p }: { p: PassageView }) {
               {/* A step up to a passage that is too much: the same sentences in plainer Latin. */}
               {p.easier?.waiting ? (
                 <div className="mt-2">
-                  <Working>Noctua is putting it into easier Latin</Working>
+                  <Working>The tutor is putting it into easier Latin</Working>
                 </div>
               ) : p.easier?.sentences ? (
                 <p className="mt-2">Read the easier line under each sentence first, then the sentence itself. Its words open freely.</p>
@@ -314,8 +314,8 @@ function Done({ p }: { p: PassageView }) {
   return (
     <div className="page rise" style={toneVars(TONE.read)}>
       <div className="mb-6 text-center">
-        <span className="pop mx-auto mb-4 block w-fit">
-          <Owl size={56} mood="glad" />
+        <span className="tile tile-solid pop mx-auto mb-4 !h-12 !w-12 !rounded-2xl">
+          <Check size={24} strokeWidth={2.6} />
         </span>
         <h1 className="title">{title}</h1>
         <p className="subtitle mx-auto mt-1 max-w-[52ch]">

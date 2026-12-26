@@ -5,7 +5,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ArrowRight, Check, X } from "lucide-react";
 import { Guide } from "@/components/guide";
 import { headword, Latin, WordTable } from "@/components/latin";
-import { Owl, Pilcrow } from "@/components/ornaments";
+import { Pilcrow } from "@/components/ornaments";
 import { Card, CountUp, Key, Meter, Working } from "@/components/ui";
 import { percent, plural, toNext } from "@/lib/format";
 import { useEnter, useReading } from "@/lib/hooks";
@@ -672,8 +672,8 @@ function Summary({ s }: { s: SessionView }) {
   return (
     <div className="page rise">
       <div className="mb-6 text-center" style={toneVars(modeTone(s.mode))}>
-        <span className="pop mx-auto mb-4 block w-fit">
-          <Owl size={52} mood={sum.average >= 0.7 || warmup ? "glad" : "calm"} />
+        <span className="tile tile-solid pop mx-auto mb-4 !h-12 !w-12 !rounded-2xl">
+          <Check size={24} strokeWidth={2.6} />
         </span>
         <h1 className="title">Session complete</h1>
         <p className="subtitle mt-1">

@@ -1298,7 +1298,7 @@ fn evidence(p: &tutor::Prepared) -> &str {
 fn the_tutor_gathers_examples_and_the_learners_record_for_a_question() {
     let Some((s, _)) = placed(0.0) else { return };
     let st = State::default();
-    let p = tutor::prepare(&s, &st, "What is an ablative absolute and how do I spot one?");
+    let p = tutor::prepare(&s, &st, "What is an ablative absolute and how do I spot one?", false);
     let e = evidence(&p);
     assert!(e.contains("<learner>") && e.contains("Level: 20 of 100"));
     assert!(e.contains("working through the basics"), "the pitch follows the level");
@@ -1315,15 +1315,15 @@ fn the_tutor_gathers_examples_and_the_learners_record_for_a_question() {
     assert_eq!(p.messages.len(), 1, "no earlier turns yet");
 
     // Whole words only: the imperfect is not the perfect, and one construction can have two names.
-    let e2 = tutor::prepare(&s, &st, "when do I use the imperfect?");
+    let e2 = tutor::prepare(&s, &st, "when do I use the imperfect?", false);
     assert!(evidence(&e2).contains("name=\"Imperfect\"") && !evidence(&e2).contains("name=\"Perfect\""));
-    let e3 = tutor::prepare(&s, &st, "explain the future perfect");
+    let e3 = tutor::prepare(&s, &st, "explain the future perfect", false);
     assert!(evidence(&e3).contains("name=\"Future perfect\"") && !evidence(&e3).contains("name=\"Future\""));
-    let e4 = tutor::prepare(&s, &st, "how does indirect speech work?");
+    let e4 = tutor::prepare(&s, &st, "how does indirect speech work?", false);
     assert!(evidence(&e4).contains("Indirect statement"));
 
     // A Latin word in quotes is looked up; ordinary English words are not mistaken for Latin.
-    let w = tutor::prepare(&s, &st, "what does \"discipulus\" mean, and what case is more common?");
+    let w = tutor::prepare(&s, &st, "what does \"discipulus\" mean, and what case is more common?", false);
     let ew = evidence(&w);
     assert!(ew.contains("<word lemma=\"discipulus\""));
     assert!(!ew.contains("lemma=\"mos\"") && !ew.contains("lemma=\"casus\""), "'more' and 'case' are English here");
@@ -1331,7 +1331,7 @@ fn the_tutor_gathers_examples_and_the_learners_record_for_a_question() {
     assert!(w.offers.iter().any(|o| o.action == json!({"type": "word", "text": "discipulus"})));
 
     // Nothing found: the model is told so rather than left to bluff.
-    let none = tutor::prepare(&s, &st, "how long should I study each day?");
+    let none = tutor::prepare(&s, &st, "how long should I study each day?", false);
     assert!(evidence(&none).contains("None were found"));
     assert!(none.sources.is_empty() && none.offers.is_empty());
 }
@@ -1344,7 +1344,7 @@ fn the_tutor_gives_hints_not_answers_while_a_sentence_is_being_translated() {
     let ex = st.session.as_ref().unwrap().ex.clone().unwrap();
     // A longer word, so that it is not also the name of a construction (ut, cum).
     let word = ex.words.iter().find(|w| w.form.len() >= 5).unwrap_or(&ex.words[0]).clone();
-    let p = tutor::prepare(&s, &st, &format!("what does {} mean?", word.form));
+    let p = tutor::prepare(&s, &st, &format!("what does {} mean?", word.form), false);
     let e = evidence(&p);
     assert!(e.contains("STILL WORKING"));
     assert_eq!(p.sources[0].latin, ex.text);
@@ -1358,7 +1358,7 @@ fn the_tutor_gives_hints_not_answers_while_a_sentence_is_being_translated() {
     // Once answered, the tutor sees what they wrote and may explain in full.
     answered(&s, r, 2, vec![]);
     let st = State::load(&s);
-    let p = tutor::prepare(&s, &st, "why does it mean that?");
+    let p = tutor::prepare(&s, &st, "why does it mean that?", false);
     let e = evidence(&p);
     assert!(!e.contains("STILL WORKING"));
     assert!(e.contains("They translated passage 1 as: \"an answer\"."));
@@ -1369,12 +1369,40 @@ fn the_tutor_gives_hints_not_answers_while_a_sentence_is_being_translated() {
 }
 
 #[test]
+fn the_tutor_fetches_a_verse_named_in_a_question_and_says_more_on_its_own_page() {
+    let Some(s) = store() else { return };
+    let st = State::default();
+    let cites = |q: &str| tutor::verses_named(&s, q).into_iter().map(|e| e.citation).collect::<Vec<_>>();
+    let all = |q: &str, start: &str| {
+        let c = cites(q);
+        assert!(!c.is_empty() && c.len() <= 4 && c.iter().all(|x| x.starts_with(start)), "{q}: {c:?}");
+    };
+    all("Can you explain John 3:16 to me?", "John 3:16");
+    all("what is going on in Rom 8.28?", "Romans 8:28");
+    all("(1 Cor 13:4-5)", "1 Corinthians 13:");
+    all("read Mark 1 with me", "Mark 1:");
+    all("Matt. 5:3", "Matthew 5:3");
+    // A number after an ordinary word is not a verse, and a book needs its chapter.
+    for q in ["the 3 cases", "what are the 5 declensions?", "tell me about John", "is 1 the nominative?"] {
+        assert!(cites(q).is_empty(), "{q}: {:?}", cites(q));
+    }
+    // The verse is put in front of the tutor, first, with its translation.
+    let p = tutor::prepare(&s, &st, "Take me through John 3:16", true);
+    assert!(p.sources[0].citation.starts_with("John 3:16") && p.sources[0].translation.is_some());
+    assert!(p.messages.last().unwrap().1.contains("note=\"the verse asked about\""));
+    // On its own page the tutor is given room; beside a text it is brief.
+    assert!(p.system.contains("the tutor's own page") && !p.system.contains("about 150 words"));
+    let brief = tutor::prepare(&s, &st, "Take me through John 3:16", false);
+    assert!(brief.system.contains("about 150 words") && !brief.system.contains("the tutor's own page"));
+}
+
+#[test]
 fn the_tutor_reads_along_with_a_passage() {
     let Some((s, r)) = placed(0.0) else { return };
     let book = s.books().unwrap()[0].id;
     act(&s, r, Action::Read { book_id: Some(book) });
     let st = State::load(&s);
-    let p = tutor::prepare(&s, &st, "help me with the second sentence");
+    let p = tutor::prepare(&s, &st, "help me with the second sentence", false);
     assert!(evidence(&p).contains("STILL READING"));
     assert_eq!(p.sources.len(), 4, "every sentence of the passage is in front of the tutor");
     assert!(p.sources.iter().all(|src| src.translation.is_none()));
@@ -1388,7 +1416,7 @@ fn only_real_citations_are_kept_and_the_conversation_is_remembered() {
 
     let Some((s, _)) = placed(0.0) else { return };
     let mut st = State::default();
-    let p = tutor::prepare(&s, &st, "What is an ablative absolute?");
+    let p = tutor::prepare(&s, &st, "What is an ablative absolute?", false);
     let given = p.sources.len();
     assert!(given >= 2);
     tutor::record(&s, &mut st, "What is an ablative absolute?", "  A noun and participle in the ablative [2]. It stands apart [99].  ", p.sources, p.offers);
@@ -1398,31 +1426,34 @@ fn only_real_citations_are_kept_and_the_conversation_is_remembered() {
     assert_eq!(turn.sources[0].n, 2);
     assert_eq!(turn.offers[0].label, "Drill: Ablative absolute");
 
-    // A follow-up carries the earlier exchange, without its evidence.
-    let next = tutor::prepare(&s, &st, "Give me another example");
+    // A follow-up carries the earlier exchange as it was said, and what the last answer
+    // rested on is put in front of the tutor again: "another" is another of that.
+    let next = tutor::prepare(&s, &st, "Give me another example", false);
     assert_eq!(next.messages.len(), 3);
+    assert!(next.sources.iter().any(|x| x.citation == turn.sources[0].citation), "the passage just cited is still to hand");
+    assert!(next.messages[2].1.contains("note=\"cited in your last answer\""));
     assert_eq!(next.messages[0], ("user".to_string(), "What is an ablative absolute?".to_string()));
     assert_eq!(next.messages[1].0, "assistant");
     assert!(next.messages[2].1.ends_with("<question>Give me another example</question>"));
 
     // The conversation is capped, the model is sent only the last few turns, and it is saved.
-    for i in 0..20 {
+    for i in 0..40 {
         tutor::record(&s, &mut st, &format!("q{i}"), "a", vec![], vec![]);
     }
-    assert_eq!(st.tutor.len(), 12);
-    assert_eq!(st.tutor.last().unwrap().q, "q19");
-    assert_eq!(tutor::prepare(&s, &st, "more").messages.len(), 9);
+    assert_eq!(st.tutor.len(), 30);
+    assert_eq!(st.tutor.last().unwrap().q, "q39");
+    assert_eq!(tutor::prepare(&s, &st, "more", false).messages.len(), 17);
     st.save(&s).unwrap();
-    assert_eq!(State::load(&s).tutor.len(), 12);
+    assert_eq!(State::load(&s).tutor.len(), 30);
     let v = tutor::view(&s, &State::load(&s), false, 7);
-    assert_eq!(v["turns"].as_array().unwrap().len(), 12);
+    assert_eq!(v["turns"].as_array().unwrap().len(), 30);
     assert_eq!(v["ai"], false);
     assert_eq!(v["remaining"], 7);
     assert!(v["context"]["label"].is_null() && v["context"]["hints_only"] == false);
     assert!(v["suggestions"].as_array().unwrap().iter().any(|q| q == "What should I work on next?"));
 
     // Every answer is logged, and feedback is attached to its log row.
-    assert_eq!(s.scalar("SELECT count(*) FROM tutor_log WHERE user_id=?1", vec![]), 21);
+    assert_eq!(s.scalar("SELECT count(*) FROM tutor_log WHERE user_id=?1", vec![]), 41);
     let last = st.tutor.last().unwrap().id;
     assert!(last > 0);
     assert!(tutor::feedback(&s, &mut st, last, Some(false)));

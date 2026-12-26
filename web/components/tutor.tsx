@@ -2,8 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, Check, Copy, CornerDownLeft, Eye, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
-import { Owl } from "@/components/ornaments";
+import Link from "next/link";
+import { ArrowUp, Check, Copy, CornerDownLeft, Eye, Maximize2, Square, ThumbsDown, ThumbsUp, Trash2, X } from "lucide-react";
+import { TutorMark } from "@/components/ornaments";
 import { Working } from "@/components/ui";
 import { api, ApiError, stream } from "@/lib/api";
 import { findCited, flash } from "@/lib/flash";
@@ -118,11 +119,15 @@ function Entry({ turn, onOffer, onFeedback, onShow }: { turn: TutorTurn; onOffer
   );
 }
 
+const NO_DRAFT = { text: "", n: 0 };
+
 /**
- * The Latin tutor. On a wide screen it is a column beside the text, so the sentence being
- * asked about stays in view; on a narrow one it is a sheet. Answers arrive as they are written.
+ * The Latin tutor. Beside a text it is a column on a wide screen, so the sentence being
+ * asked about stays in view, and a sheet on a narrow one. With `page` it is a page of its
+ * own, for sitting down to talk: the same conversation, with room, and fuller answers.
+ * Answers arrive as they are written.
  */
-export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: string; n: number } }) {
+export function Tutor({ onClose, draft = NO_DRAFT, page = false }: { onClose?: () => void; draft?: { text: string; n: number }; page?: boolean }) {
   const router = useRouter();
   const { view, act } = useTutor();
   const [chat, setChat] = useState<TutorChat | null>(null);
@@ -161,7 +166,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
   useEffect(() => {
     box.current?.focus();
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !document.querySelector('[aria-modal="true"]')) onClose();
+      if (e.key === "Escape" && !document.querySelector('[aria-modal="true"]')) onClose?.();
     };
     window.addEventListener("keydown", key);
     return () => {
@@ -191,7 +196,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
     try {
       await stream(
         "/tutor/stream",
-        { question: q },
+        { question: q, page },
         (event, data) => {
           if (event === "status") setFound((data as { passages: { n: number; citation: string }[] }).passages ?? []);
           else if (event === "delta") setPartial((p) => p + (data as { text: string }).text);
@@ -245,7 +250,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
     if (v?.session || v?.passage) {
       router.push("/session");
       // Where the tutor is a sheet over the page, get out of the way of what was just started.
-      if (window.matchMedia("(max-width: 1179px)").matches) onClose();
+      if (window.matchMedia("(max-width: 1179px)").matches) onClose?.();
     }
   };
 
@@ -254,7 +259,7 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
   const show = (citation: string, auto: boolean) => {
     const sheet = window.matchMedia("(max-width: 1179px)").matches;
     if (auto && sheet) return;
-    if (sheet) onClose();
+    if (sheet) onClose?.();
     window.setTimeout(() => {
       const el = findCited(citation);
       if (el) flash(el);
@@ -273,135 +278,175 @@ export function Tutor({ onClose, draft }: { onClose: () => void; draft: { text: 
 
   const turns = chat?.turns ?? [];
   const ctx = chat?.context;
-  return (
-    <aside className="tutor-panel" role="complementary" aria-label="Latin tutor">
-      <header className="flex items-center gap-3 px-5 pb-2 pt-5">
-        <Owl size={38} mood={asking ? "thinking" : "calm"} />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold leading-tight">
-            Noctua <span className="font-normal text-muted">· your Latin tutor</span>
-          </h2>
-          <p className="text-[12.5px] text-muted">Answers from the text, with the passage behind each point</p>
-        </div>
-        {turns.length > 0 && (
-          <button className="btn btn-icon btn-quiet" onClick={clear} aria-label="Clear the conversation" title="Clear the conversation">
-            <Trash2 size={16} />
-          </button>
-        )}
-        <button className="btn btn-icon btn-quiet" onClick={onClose} aria-label="Close the tutor">
-          <X size={18} />
-        </button>
-      </header>
 
-      {/* What the tutor can see, said out loud. */}
-      <div className="flex flex-wrap items-center gap-1.5 px-5 pb-3" aria-label="What the tutor can see">
-        <span className="chip">
-          <Eye size={12} /> {ctx?.label ? ctx.label : "Your record, no sentence open"}
+  // What the tutor can see, said out loud.
+  const sees = (
+    <div className={`flex flex-wrap items-center gap-1.5 ${page ? "" : "px-5 pb-3"}`} aria-label="What the tutor can see">
+      <span className="chip">
+        <Eye size={12} /> {ctx?.label ? ctx.label : "Your record, no sentence open"}
+      </span>
+      {ctx?.hints_only && (
+        <span className="chip chip-solid" style={toneVars("var(--clay)")} title="While you are still working on it, the tutor gives hints and not the answer">
+          Hints only
         </span>
-        {ctx?.hints_only && (
-          <span className="chip chip-solid" style={toneVars("var(--clay)")} title="While you are still working on it, the tutor gives hints and not the answer">
-            Hints only
-          </span>
-        )}
-      </div>
+      )}
+    </div>
+  );
 
-      <div className="scroll space-y-6 px-5 py-2" aria-live="polite">
-        {turns.length === 0 && !asking && (
-          <div className="pt-1">
-            <p className="text-[15px] font-semibold">Ask me anything about Latin.</p>
-            <p className="mt-1 text-[13.5px] text-muted">I can see the sentence you are on and what you have found hard. While you are still translating I only give hints.</p>
-            <div className="mt-4 space-y-1.5">
-              {(chat?.suggestions ?? []).map((s) => (
-                <button key={s} className="inset flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[13.5px] font-medium transition-colors hover:bg-mark" onClick={() => ask(s)}>
-                  {s} <ArrowUp size={14} className="flex-none rotate-45 text-faint" />
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {turns.map((t) => (
-          <Entry key={t.id || t.q} turn={t} onOffer={(i) => take(t, i)} onFeedback={(h) => feedback(t.id, h)} onShow={show} />
-        ))}
-        {asking && (
-          <article>
-            <h3 className="text-[14px] font-semibold leading-snug">{asking}</h3>
-            <div className="gloss mt-2.5">
-              {partial ? (
-                <p className="prose whitespace-pre-wrap">
-                  {partial}
-                  <span className="caret" aria-hidden />
-                </p>
-              ) : (
-                <Working>{status}</Working>
-              )}
-            </div>
-            {/* The passages the answer is being built from, before a word of it is written. */}
-            {found && found.length > 0 && (
-              <div className="rise mt-3 flex flex-wrap gap-1.5" aria-label="Passages found">
-                {found.map((f) => (
-                  <span key={f.n} className="chip">
-                    <span className="num font-semibold">{f.n}</span> {f.citation}
-                  </span>
-                ))}
-              </div>
-            )}
-          </article>
-        )}
-        {error && (
-          <p className="inset px-3.5 py-2.5 text-[13px]" role="alert">
-            {error}
+  const conversation = (
+    <>
+      {turns.length === 0 && !asking && (
+        <div className="pt-1">
+          <p className={page ? "text-[17px] font-semibold" : "text-[15px] font-semibold"}>{page ? "What would you like to work on?" : "Ask me anything about Latin."}</p>
+          <p className="mt-1 max-w-[60ch] text-[13.5px] text-muted">
+            {page
+              ? "Ask about a word, a form, a rule, or how to read. Name a verse, such as John 3:16, and I will fetch it and go through it with you. I can see your record, and I remember what we have said here."
+              : "I can see the sentence you are on and what you have found hard. While you are still translating I only give hints."}
           </p>
-        )}
-        <div ref={end} />
-      </div>
-
-      <div className="px-4 pb-4 pt-2">
-        {turns.length > 0 && !asking && (chat?.suggestions.length ?? 0) > 0 && (
-          <div className="mb-2.5 flex flex-wrap gap-1.5">
-            {chat!.suggestions.map((s) => (
-              <button key={s} className="chip !h-auto py-1.5 text-left transition-colors hover:text-fg" onClick={() => ask(s)}>
-                {s}
+          <div className={`mt-4 grid gap-1.5 ${page ? "sm:grid-cols-2" : ""}`}>
+            {(chat?.suggestions ?? []).map((s) => (
+              <button key={s} className="inset flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-[13.5px] font-medium transition-colors hover:bg-mark" onClick={() => ask(s)}>
+                {s} <ArrowUp size={14} className="flex-none rotate-45 text-faint" />
               </button>
             ))}
           </div>
-        )}
-        <form
-          className="flex items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void ask(text);
-          }}
-        >
-          <textarea
-            ref={box}
-            className="field !py-3"
-            rows={text.length > 44 ? 2 : 1}
-            placeholder="Ask about a word, a form or a rule"
-            value={text}
-            maxLength={600}
-            aria-label="Your question for the tutor"
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void ask(text);
-              }
-            }}
-          />
-          {asking ? (
-            <button type="button" className="btn btn-icon !h-[46px] !w-[46px] flex-none" onClick={stop} aria-label="Stop the answer">
-              <Square size={15} fill="currentColor" />
+        </div>
+      )}
+      {turns.map((t) => (
+        <Entry key={t.id || t.q} turn={t} onOffer={(i) => take(t, i)} onFeedback={(h) => feedback(t.id, h)} onShow={show} />
+      ))}
+      {asking && (
+        <article>
+          <h3 className="text-[14px] font-semibold leading-snug">{asking}</h3>
+          <div className="gloss mt-2.5">
+            {partial ? (
+              <p className="prose whitespace-pre-wrap">
+                {partial}
+                <span className="caret" aria-hidden />
+              </p>
+            ) : (
+              <Working>{status}</Working>
+            )}
+          </div>
+          {/* The passages the answer is being built from, before a word of it is written. */}
+          {found && found.length > 0 && (
+            <div className="rise mt-3 flex flex-wrap gap-1.5" aria-label="Passages found">
+              {found.map((f) => (
+                <span key={f.n} className="chip">
+                  <span className="num font-semibold">{f.n}</span> {f.citation}
+                </span>
+              ))}
+            </div>
+          )}
+        </article>
+      )}
+      {error && (
+        <p className="inset px-3.5 py-2.5 text-[13px]" role="alert">
+          {error}
+        </p>
+      )}
+      <div ref={end} />
+    </>
+  );
+
+  const composer = (
+    <>
+      {turns.length > 0 && !asking && (chat?.suggestions.length ?? 0) > 0 && (
+        <div className="mb-2.5 flex flex-wrap gap-1.5">
+          {chat!.suggestions.slice(0, page ? 4 : 3).map((s) => (
+            <button key={s} className="chip !h-auto py-1.5 text-left transition-colors hover:text-fg" onClick={() => ask(s)}>
+              {s}
             </button>
-          ) : (
-            <button className="btn btn-primary btn-icon !h-[46px] !w-[46px] flex-none" disabled={!text.trim()} aria-label="Send">
-              <ArrowUp size={19} strokeWidth={2.4} />
+          ))}
+        </div>
+      )}
+      <form
+        className="flex items-end gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void ask(text);
+        }}
+      >
+        <textarea
+          ref={box}
+          className="field !py-3"
+          rows={page ? Math.min(6, Math.max(1, text.split("\n").length, Math.ceil(text.length / 80))) : text.length > 44 ? 2 : 1}
+          placeholder={page ? "Ask about a word, a form, a rule, or a verse such as John 3:16" : "Ask about a word, a form or a rule"}
+          value={text}
+          maxLength={600}
+          aria-label="Your question for the tutor"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void ask(text);
+            }
+          }}
+        />
+        {asking ? (
+          <button type="button" className="btn btn-icon !h-[46px] !w-[46px] flex-none" onClick={stop} aria-label="Stop the answer">
+            <Square size={15} fill="currentColor" />
+          </button>
+        ) : (
+          <button className="btn btn-primary btn-icon !h-[46px] !w-[46px] flex-none" disabled={!text.trim()} aria-label="Send">
+            <ArrowUp size={19} strokeWidth={2.4} />
+          </button>
+        )}
+      </form>
+      <p className="mt-2 min-h-[1em] text-[12px] text-faint">
+        {chat && !chat.ai ? "The tutor needs the model, which is not configured on this server." : chat && chat.remaining <= 20 ? `${chat.remaining} question${chat.remaining === 1 ? "" : "s"} left today` : ""}
+      </p>
+    </>
+  );
+
+  if (page)
+    return (
+      <div className="tutor-page rise">
+        <header className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="title">Tutor</h1>
+            <p className="subtitle mt-1.5">A Latin specialist who answers from the text, with the passage behind each point.</p>
+          </div>
+          {turns.length > 0 && (
+            <button className="btn btn-sm btn-quiet" onClick={clear} disabled={asking !== null}>
+              <Trash2 size={14} /> Start a new conversation
             </button>
           )}
-        </form>
-        <p className="mt-2 min-h-[1em] text-[12px] text-faint">
-          {chat && !chat.ai ? "The tutor needs the model, which is not configured on this server." : chat && chat.remaining <= 20 ? `${chat.remaining} question${chat.remaining === 1 ? "" : "s"} left today` : ""}
-        </p>
+        </header>
+        {sees}
+        <div className="tutor-talk space-y-7" aria-live="polite">
+          {conversation}
+        </div>
+        <div className="tutor-ask">{composer}</div>
       </div>
+    );
+
+  return (
+    <aside className="tutor-panel" role="complementary" aria-label="Latin tutor">
+      <header className="flex items-center gap-3 px-5 pb-2 pt-5">
+        <TutorMark size={38} />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[15px] font-semibold leading-tight">Latin tutor</h2>
+          <p className="text-[12.5px] text-muted">Answers from the text, with the passage behind each point</p>
+        </div>
+        {turns.length > 0 && (
+          <button className="btn btn-icon btn-quiet" onClick={clear} disabled={asking !== null} aria-label="Clear the conversation" title="Clear the conversation">
+            <Trash2 size={16} />
+          </button>
+        )}
+        {/* The same conversation, with room: the tutor's own page. */}
+        <Link href="/tutor" className="btn btn-icon btn-quiet" aria-label="Open the tutor as a page" title="Open as a page" onClick={() => onClose?.()}>
+          <Maximize2 size={15} />
+        </Link>
+        <button className="btn btn-icon btn-quiet" onClick={() => onClose?.()} aria-label="Close the tutor">
+          <X size={18} />
+        </button>
+      </header>
+      {sees}
+      <div className="scroll space-y-6 px-5 py-2" aria-live="polite">
+        {conversation}
+      </div>
+      <div className="px-4 pb-4 pt-2">{composer}</div>
     </aside>
   );
 }

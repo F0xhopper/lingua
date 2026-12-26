@@ -59,10 +59,14 @@ pub struct Prepared {
     pub offers: Vec<Offer>,
 }
 
-/// Turns kept in the conversation.
-const KEEP: usize = 12;
+/// Turns kept in the conversation: enough for a long talk on the tutor's own page.
+const KEEP: usize = 30;
 /// Earlier turns sent back to the model with a new question.
-const RECALL: usize = 4;
+const RECALL: usize = 8;
+/// What the tutor is told about length when it is asked from its own page, where there is
+/// room and the learner has sat down to talk, in place of the short answer a side note wants.
+const BRIEF: &str = "Keep to about 150 words unless the learner asks for more.";
+const AT_LENGTH: &str = "You are on the tutor's own page, in a conversation the learner has sat down to have: take the room the question needs, up to about 300 words, build on what has been said already, and end with a question or a next step when one would help them go further.";
 
 const SYSTEM: &str = "You are the Latin tutor inside Lingua, an app for adults learning to read the Latin of the Vulgate New Testament. You are a specialist in Latin grammar and in ecclesiastical and biblical Latin in particular, and you are talking with one learner whose record you can see.
 
@@ -218,6 +222,23 @@ struct Evidence {
 }
 
 impl Evidence {
+    /// A passage carried over from the last answer, so that a follow-up ("and why is that
+    /// one ablative?") still has in front of it what it is about. It comes without its
+    /// analysis: the answer that cited it has that already.
+    fn carry(&mut self, src: &Source) {
+        if self.sources.iter().any(|s| s.latin == src.latin) || self.sources.len() >= 8 {
+            return;
+        }
+        let n = self.sources.len() + 1;
+        self.blocks.push(format!(
+            "<passage n=\"{n}\" source=\"{}\" note=\"cited in your last answer\">\n{}\n{}</passage>",
+            src.citation,
+            src.latin,
+            src.translation.as_ref().map(|t| format!("<reference_translation>{t}</reference_translation>\n")).unwrap_or_default(),
+        ));
+        self.sources.push(Source { n, ..src.clone() });
+    }
+
     fn add(&mut self, ex: &Exercise, note: &str, show_translation: bool) {
         if self.sources.iter().any(|s| s.latin == ex.text) || self.sources.len() >= 8 {
             return;
@@ -293,13 +314,69 @@ fn profile(store: &Store) -> String {
     )
 }
 
-/// Gather the evidence and the learner's record for a question.
-pub fn prepare(store: &Store, st: &State, question: &str) -> Prepared {
+/// The sentences of any verse the question names ("John 3:16", "Rom 8.28-30", "1 Cor 13"),
+/// four at most. A book is named in full or by its first three letters or more, and a
+/// chapter with no verse brings its opening.
+pub fn verses_named(store: &Store, question: &str) -> Vec<Exercise> {
+    let q = question.to_lowercase();
+    let words: Vec<&str> = q.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '?' | '!' | '"' | '“' | '”' | '\'')).filter(|w| !w.is_empty()).collect();
+    let books: Vec<(i64, String)> = store.books().map(|b| b.into_iter().map(|b| (b.id, b.name.to_lowercase())).collect()).unwrap_or_default();
+    let mut ids: Vec<i64> = Vec::new();
+    let mut i = 0;
+    while i < words.len() && ids.len() < 4 {
+        // "1 Cor", "2 Peter": the number belongs to the name.
+        let numbered = matches!(words[i], "1" | "2" | "3") && i + 1 < words.len();
+        let at = if numbered { i + 1 } else { i };
+        let name = words[at].trim_end_matches('.');
+        let found = (name.len() >= 3 && name.chars().all(|c| c.is_alphabetic()))
+            .then(|| {
+                books.iter().find(|(_, b)| match b.split_once(' ') {
+                    Some((n, rest)) => numbered && n == words[i] && rest.starts_with(name),
+                    None => !numbered && b.starts_with(name),
+                })
+            })
+            .flatten();
+        let place = words.get(at + 1).and_then(|r| {
+            let mut parts = r.trim_end_matches('.').splitn(2, [':', '.']);
+            let chapter: i64 = parts.next()?.parse().ok()?;
+            let verses = parts.next().and_then(|v| {
+                let mut ends = v.splitn(2, ['-', '–']);
+                let lo: i64 = ends.next()?.parse().ok()?;
+                let hi: i64 = ends.next().and_then(|h| h.parse().ok()).unwrap_or(lo);
+                Some((lo, hi.max(lo)))
+            });
+            Some((chapter, verses))
+        });
+        if let (Some((book, _)), Some((chapter, verses))) = (found, place) {
+            let (lo, hi) = verses.unwrap_or((0, i64::MAX));
+            if let Ok(mut q) = store.corpus.prepare("SELECT id FROM sentences WHERE book_id=?1 AND chapter=?2 AND verse_start <= ?4 AND verse_end >= ?3 ORDER BY id LIMIT 4") {
+                if let Ok(rows) = q.query_map(rusqlite::params![book, chapter, lo, hi], |r| r.get::<_, i64>(0)) {
+                    ids.extend(rows.flatten().filter(|id| !ids.contains(id)).collect::<Vec<_>>());
+                }
+            }
+            i = at + 2;
+        } else {
+            i += 1;
+        }
+    }
+    ids.truncate(4);
+    ids.into_iter().filter_map(|id| store.load(Origin::Vulgate, id).ok()).collect()
+}
+
+/// Gather the evidence and the learner's record for a question. `at_length` is true when
+/// it is asked from the tutor's own page, where a fuller answer is wanted.
+pub fn prepare(store: &Store, st: &State, question: &str, at_length: bool) -> Prepared {
     let question: String = question.trim().chars().take(600).collect();
     let (screen, working, situation) = on_screen(st);
     let mut ev = Evidence { blocks: Vec::new(), sources: Vec::new() };
     for (i, ex) in screen.iter().enumerate() {
         ev.add(ex, if i == 0 && screen.len() == 1 { "the sentence on screen" } else { "from the passage on screen" }, !working);
+    }
+
+    // A verse asked about by name is fetched, so the tutor has it and not its memory of it.
+    for ex in verses_named(store, &question) {
+        let in_work = working && screen.iter().any(|s| s.id == ex.id);
+        ev.add(&ex, "the verse asked about", !in_work);
     }
 
     let mut offers: Vec<Offer> = Vec::new();
@@ -335,6 +412,12 @@ pub fn prepare(store: &Store, st: &State, question: &str) -> Prepared {
         }
     }
     offers.truncate(3);
+    // What the last answer rested on stays in front of the tutor for the question after it.
+    if let Some(last) = st.tutor.last() {
+        for src in &last.sources {
+            ev.carry(src);
+        }
+    }
 
     let mut user = String::new();
     user.push_str(&profile(store));
@@ -357,7 +440,8 @@ pub fn prepare(store: &Store, st: &State, question: &str) -> Prepared {
         messages.push(("assistant".into(), t.a.clone()));
     }
     messages.push(("user".into(), user));
-    Prepared { system: SYSTEM.to_string(), messages, sources: ev.sources, offers }
+    let system = if at_length { SYSTEM.replace(BRIEF, AT_LENGTH) } else { SYSTEM.to_string() };
+    Prepared { system, messages, sources: ev.sources, offers }
 }
 
 /// The passage numbers an answer cites, in order of first appearance.
@@ -437,9 +521,8 @@ pub fn suggestions(store: &Store, st: &State) -> Vec<String> {
     }
     out.push("What should I work on next?".into());
     out.push("How do I tell the dative from the ablative?".into());
-    if out.len() < 3 {
-        out.push("How is Vulgate Latin different from classical Latin?".into());
-    }
+    out.push("Take me through John 1:1 word by word".into());
+    out.push("How is Vulgate Latin different from classical Latin?".into());
     out
 }
 

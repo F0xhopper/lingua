@@ -582,6 +582,45 @@ test("reading preferences: the Latin changes at once, survives a reload, and fol
   expect(errors).toEqual([]);
 });
 
+test("the tutor has a page of its own: the same conversation with room, and nothing to open beside it", async ({ page }) => {
+  await fresh(page, placed);
+  await page.request.post("/api/tutor/clear", { data: {} });
+  // A question asked in the column beside a page...
+  await page.goto("/words");
+  await page.getByRole("button", { name: "Ask the Latin tutor" }).click();
+  const panel = page.getByRole("complementary", { name: "Latin tutor" });
+  const box = panel.getByLabel("Your question for the tutor");
+  await box.fill("What is an ablative absolute?");
+  await box.press("Enter");
+  await expect(panel.getByText("standing apart from the main clause")).toBeVisible();
+  // ...is there on the tutor's page, reached from the column itself.
+  await panel.getByRole("link", { name: "Open the tutor as a page" }).click();
+  await expect(page).toHaveURL(/\/tutor$/);
+  await expect(page.getByRole("heading", { name: "Tutor", level: 1 })).toBeVisible();
+  await expect(panel).toBeHidden();
+  await expect(page.getByRole("button", { name: "Ask the Latin tutor" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "What is an ablative absolute?" })).toBeVisible();
+
+  // Another question goes on from there, and the passage it cites opens in place.
+  const ask = page.getByLabel("Your question for the tutor");
+  await ask.fill("And in John 3:16?");
+  await ask.press("Enter");
+  await expect(page.getByRole("heading", { name: "And in John 3:16?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "This helped" })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Open passage 1" }).last()).toBeVisible();
+
+  // Starting again empties it, and says what can be asked.
+  await page.getByRole("button", { name: "Start a new conversation" }).click();
+  await expect(page.getByText("What would you like to work on?")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Take me through John 1:1 word by word/ })).toBeVisible();
+
+  // It is a place like any other: in the navigation, and the column opens again elsewhere.
+  await open(page, "Today");
+  await expect(page.getByRole("button", { name: "Ask the Latin tutor" })).toBeVisible();
+  await open(page, "Tutor");
+  await expect(page).toHaveURL(/\/tutor$/);
+});
+
 test("the tutor says what it found while it works, and a citation takes you to the sentence", async ({ page }) => {
   await fresh(page, placed);
   await page.request.post("/api/tutor/clear", { data: {} });

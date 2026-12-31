@@ -2,6 +2,8 @@
 
 A daily Latin reading tutor built on the Vulgate New Testament. It gives you a sentence or a passage, you translate or read it, and it works out what you understood, what you did not, and what to show you next. Words you look up or miss come back in fresh sentences on a spaced schedule.
 
+![A practice question in Lingua, with a word looked up](.portfolio/cover.webp)
+
 The web app (`web/`) is Next.js: it signs in with Supabase Auth, works on a phone or a computer, and keeps your progress in Supabase Postgres. Behind it is a Rust service. Grading, composing and questions use the Claude API; everything else is computed locally from a sentence database.
 
 ```
@@ -178,7 +180,7 @@ supabase/       database schema and local Supabase config
 
 ## Sources and licences
 
-The data is downloaded at build time and is not part of this repository.
+The code is under the [MIT licence](LICENSE). The data has its own terms, below. It is downloaded at build time and is not part of this repository.
 
 - Latin text and annotation: [PROIEL Treebank](https://github.com/proiel/proiel-treebank), Jerome's Vulgate, CC BY-NC-SA. **Non-commercial use only**, which applies to any service you run with it. The text has no punctuation or capitals. The Gospels, Acts, Revelation and the major Pauline letters are complete; Hebrews and the Catholic epistles are only partly annotated.
 - English reference: Douay-Rheims, Challoner revision (public domain).
